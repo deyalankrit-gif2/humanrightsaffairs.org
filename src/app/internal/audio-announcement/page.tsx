@@ -93,6 +93,7 @@ export default function AiAudioCenter() {
 
   // Audio Engine Refs
   const audioRef = useRef<HTMLAudioElement>(null);
+  const connectedElRef = useRef<HTMLAudioElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
@@ -131,9 +132,6 @@ export default function AiAudioCenter() {
     return announcements.find((a: any) => a.status === 'Published');
   }, [announcements]);
 
-  /**
-   * syncGlobalState: Pushes the current audio settings to the global settings document.
-   */
   const syncGlobalState = useCallback(async (updates: any) => {
     if (!db) return;
     const settingsRef = doc(db, 'settings', 'audio_announcement');
@@ -148,16 +146,15 @@ export default function AiAudioCenter() {
     }
   }, [db]);
 
-  /**
-   * syncAudioNodes: Maps state to the Web Audio API signal chain.
-   */
   const syncAudioNodes = useCallback(() => {
+    // Speed works even before the effects are connected
+    if (audioRef.current) audioRef.current.playbackRate = form.speed;
+
     if (!audioContextRef.current) return;
-    const ctx = audioContextRef.current;
-    const time = ctx.currentTime;
+    const time = audioContextRef.current.currentTime;
 
     if (gainNodeRef.current) gainNodeRef.current.gain.setTargetAtTime(form.volume, time, 0.05);
-    
+
     if (reverbWetGainRef.current && reverbDryGainRef.current) {
       const mix = form.reverbMix / 100;
       reverbWetGainRef.current.gain.setTargetAtTime(mix, time, 0.05);
@@ -167,28 +164,21 @@ export default function AiAudioCenter() {
     if (echoWetGainRef.current) {
       echoWetGainRef.current.gain.setTargetAtTime(form.echoMix / 100, time, 0.05);
     }
-
-    if (audioRef.current) {
-       audioRef.current.playbackRate = form.speed;
-    }
   }, [form.volume, form.reverbMix, form.echoMix, form.speed]);
 
-  /**
-   * initAudioEngine: Establishes the professional broadcast signal chain.
-   */
   const initAudioEngine = useCallback(() => {
-    if (!audioRef.current || audioContextRef.current) {
-      if (audioContextRef.current) syncAudioNodes();
-      return;
-    }
+    const el = audioRef.current;
+    if (!el) return;
+    if (connectedElRef.current === el) { syncAudioNodes(); return; }
+    audioContextRef.current?.close();
 
     try {
-      console.log('[AUDIO-SYSTEM] Establishing Master Signal Chain...');
       const AudioContextClass = (window.AudioContext || (window as any).webkitAudioContext);
       const ctx = new AudioContextClass();
       audioContextRef.current = ctx;
 
-      const source = ctx.createMediaElementSource(audioRef.current);
+      const source = ctx.createMediaElementSource(el);
+      connectedElRef.current = el;
       sourceNodeRef.current = source;
 
       // REVERB
@@ -239,40 +229,23 @@ export default function AiAudioCenter() {
       echoWet.connect(mainGain);
 
       mainGain.connect(ctx.destination);
-      
+
       syncAudioNodes();
     } catch (e) {
-      console.warn("[AUDIO-SYSTEM] Web Audio initialization blocked.", e);
+      console.warn('[AUDIO-SYSTEM] Web Audio initialization blocked.', e);
     }
   }, [syncAudioNodes]);
 
   useEffect(() => {
     syncAudioNodes();
-    // Real-time propagation if this announcement is the active live one
-    if (activeBroadcast && editingId === activeBroadcast.id) {
-       syncGlobalState({
-          volume: form.volume,
-          reverbMix: form.reverbMix,
-          echoMix: form.echoMix,
-          speed: form.speed,
-          isPlaying: !audioRef.current?.paused
-       });
-    }
-  }, [form.volume, form.reverbMix, form.echoMix, form.speed, syncAudioNodes, activeBroadcast, editingId, syncGlobalState]);
+  }, [syncAudioNodes]);
 
   useEffect(() => {
     if (!authLoading && !user) router.push('/internal/login');
   }, [user, authLoading, router]);
 
   const handleResetDefaults = () => {
-    setForm(prev => ({
-      ...prev,
-      speed: 1,
-      pitch: 0,
-      volume: 0.8,
-      reverbMix: 8,
-      echoMix: 0
-    }));
+    setForm(prev => ({ ...prev, speed: 1, pitch: 0, volume: 0.8, reverbMix: 8, echoMix: 0 }));
     toast({ title: "Institutional Defaults Restored" });
   };
 
@@ -332,20 +305,20 @@ export default function AiAudioCenter() {
       }
 
       if (status === 'Published') {
-         await syncGlobalState({
-            enabled: true,
-            audioData: form.audioData,
-            title: form.title,
-            category: form.category,
-            volume: form.volume,
-            reverbMix: form.reverbMix,
-            echoMix: form.echoMix,
-            speed: form.speed,
-            isPlaying: true,
-            autoplay: true
-         });
+        await syncGlobalState({
+          enabled: true,
+          audioData: form.audioData,
+          title: form.title,
+          category: form.category,
+          volume: form.volume,
+          reverbMix: form.reverbMix,
+          echoMix: form.echoMix,
+          speed: form.speed,
+          isPlaying: true,
+          autoplay: true
+        });
       }
-      
+
       setIsAddOpen(false);
       setEditingId(null);
       toast({ title: "Registry Updated" });
@@ -360,27 +333,27 @@ export default function AiAudioCenter() {
     if (!db) return;
     const ref = doc(db, 'ai_announcements', ann.id);
     try {
-      await updateDoc(ref, { 
-        status: newStatus, 
+      await updateDoc(ref, {
+        status: newStatus,
         updatedAt: serverTimestamp(),
         publishedTime: newStatus === 'Published' ? serverTimestamp() : null
       });
 
       if (newStatus === 'Published') {
-         await syncGlobalState({
-            enabled: true,
-            audioData: ann.audioData,
-            title: ann.title,
-            category: ann.category,
-            volume: ann.volume || 0.8,
-            reverbMix: ann.reverbMix || 8,
-            echoMix: ann.echoMix || 0,
-            speed: ann.speed || 1,
-            isPlaying: true,
-            autoplay: true
-         });
+        await syncGlobalState({
+          enabled: true,
+          audioData: ann.audioData,
+          title: ann.title,
+          category: ann.category,
+          volume: ann.volume ?? 0.8,
+          reverbMix: ann.reverbMix ?? 8,
+          echoMix: ann.echoMix ?? 0,
+          speed: ann.speed ?? 1,
+          isPlaying: true,
+          autoplay: true
+        });
       } else {
-         await syncGlobalState({ enabled: false, isPlaying: false });
+        await syncGlobalState({ enabled: false, isPlaying: false });
       }
 
       toast({ title: "Broadcast State Updated" });
@@ -399,10 +372,10 @@ export default function AiAudioCenter() {
     }
   };
 
-  const startPlayback = () => {
-    if (!audioRef.current) return;
+  const startPlayback = async () => {
     initAudioEngine();
-    audioRef.current.play().then(() => syncAudioNodes());
+    await audioContextRef.current?.resume();
+    syncAudioNodes();
   };
 
   const filtered = (announcements || []).filter(a => 
