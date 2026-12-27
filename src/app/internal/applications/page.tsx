@@ -611,9 +611,35 @@ export default function InternalApplicationsPage() {
              
              <div className="grid grid-cols-2 gap-6">
                 <div className="space-y-1.5"><Label className="text-[10px] font-bold uppercase text-slate-400">Term</Label><Select value={newMember.membershipDuration} onValueChange={v => setNewMember({...newMember, membershipDuration: v})}><SelectTrigger className="h-11 rounded-xl"><SelectValue /></SelectTrigger><SelectContent position="popper" className="z-[1000001] bg-white">{(["1 Year", "2 Years", "3 Years"]).map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent></Select></div>
-                <div className="space-y-1.5"><Label className="text-[10px] font-bold uppercase text-slate-400">Expiry Date</Label><Input disabled value={newMember.expiryDate} className="h-11 rounded-xl bg-slate-50" /></div>
-             </div>
+                <div className="space-y-6">
+  <div className="space-y-1.5">
+    <Label className="text-[10px] font-bold uppercase text-slate-400">Issue Date *</Label>
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="outline" className="w-full h-11 rounded-xl justify-start font-normal">
+          <CalendarIcon className="w-4 h-4 mr-2" />
+          {newMember.joiningDate || 'Pick a date'}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-auto p-0 z-[1000001] bg-white" align="start">
+        <Calendar
+          mode="single"
+          selected={parseMemberDate(newMember.joiningDate)}
+          defaultMonth={parseMemberDate(newMember.joiningDate)}
+          onSelect={(date) => {
+            if (date) setNewMember(prev => ({ ...prev, joiningDate: format(date, "PPP") }))
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  </div>
 
+  <div className="space-y-1.5">
+    <Label className="text-[10px] font-bold uppercase text-slate-400">Expiry Date</Label>
+    <Input disabled value={newMember.expiryDate} className="h-11 rounded-xl bg-slate-50" />
+  </div>
+</div>
+</div>
              <div className="space-y-6 pt-4 border-t border-slate-100">
                 <div className="grid md:grid-cols-2 gap-6">
                    <div className="space-y-1.5">
