@@ -209,7 +209,7 @@ export default function InternalApplicationsPage() {
       { val: newMember.designationCategory, label: "Designation Category" },
       { val: newMember.memberId, label: "Member ID" },
       { val: newMember.membershipDuration, label: "Duration" },
-      { val: newMember.joiningDate, label: "Issue Date" },
+      { val: newMember.joiningDate, label: "Issuing Date" },
       { val: newMember.phone, label: "Phone Number" },
       { val: newMember.address, label: "Verified Residential Address" },
       { val: newMember.postOffice, label: "Post Office" },
@@ -613,7 +613,7 @@ export default function InternalApplicationsPage() {
                 <div className="space-y-1.5"><Label className="text-[10px] font-bold uppercase text-slate-400">Term</Label><Select value={newMember.membershipDuration} onValueChange={v => setNewMember({...newMember, membershipDuration: v})}><SelectTrigger className="h-11 rounded-xl"><SelectValue /></SelectTrigger><SelectContent position="popper" className="z-[1000001] bg-white">{(["1 Year", "2 Years", "3 Years"]).map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent></Select></div>
                 <div className="space-y-6">
   <div className="space-y-1.5">
-    <Label className="text-[10px] font-bold uppercase text-slate-400">Issue Date *</Label>
+    <Label className="text-[10px] font-bold uppercase text-slate-400">Issuing Date *</Label>
     <Popover>
       <PopoverTrigger asChild>
         <Button type="button" variant="outline" className="w-full h-11 rounded-xl justify-start font-normal">
