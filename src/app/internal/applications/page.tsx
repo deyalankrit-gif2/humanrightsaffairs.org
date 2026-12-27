@@ -212,7 +212,6 @@ export default function InternalApplicationsPage() {
       { val: newMember.joiningDate, label: "Issuing Date" },
       { val: newMember.phone, label: "Phone Number" },
       { val: newMember.address, label: "Verified Residential Address" },
-      { val: newMember.postOffice, label: "Post Office" },
       { val: newMember.policeStation, label: "Police Station" },
       { val: newMember.pinCode, label: "PIN Code" },
       { val: newMember.level, label: "Operational Level" }
