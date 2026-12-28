@@ -251,11 +251,7 @@ export default function MembersPage() {
 
   const membersQuery = useMemoFirebase(() => {
     if (!db) return null;
-    return query(
-      collection(db, 'memberProfiles'),
-      where('sensitiveDataMigrated', '==', true),
-      orderBy('name', 'asc')
-    );
+    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
   }, [db]);
 
   const { data: firestoreMembers, loading: membersLoading } = useCollection(membersQuery);
@@ -837,14 +833,6 @@ export default function MembersPage() {
             <div className="text-center py-20"><Loader2 className="w-10 h-10 animate-spin text-accent mx-auto" /></div>
           ) : (
             <>
-              {filteredMembers.length === 0 && (
-                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                  <h2 className="font-headline text-xl font-bold text-primary dark:text-white">Member registry is being updated</h2>
-                  <p className="mt-2 text-sm text-slate-500">
-                    Member cards will return after the registry administrator completes the data-protection migration.
-                  </p>
-                </div>
-              )}
               {centralMembers.length > 0 && (
                 <div>
                   <SectionHeading title="Central Committee" icon={ShieldCheck} color="text-red-600 border-red-100" />
