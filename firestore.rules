@@ -42,7 +42,8 @@ service cloud.firestore {
     match /gallery/{id} { allow read: if true; }
     match /leadership/{id} { allow read: if true; }
     match /memberProfiles/{id} {
-      allow read: if true;
+      allow read: if isRoot() ||
+        resource.data.get('sensitiveDataMigrated', false) == true;
       allow create, update: if hasPermission('members') &&
         request.resource.data.get('sensitiveDataMigrated', false) == true &&
         !request.resource.data.keys().hasAny([

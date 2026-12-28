@@ -23,9 +23,15 @@ export function useDoc<T = DocumentData>(docRef: DocumentReference<T> | null) {
 
   useEffect(() => {
     if (!docRef) {
+      setData(null);
       setLoading(false);
+      setError(null);
       return;
     }
+
+    setData(null);
+    setError(null);
+    setLoading(true);
 
     const unsubscribe = onSnapshot(
       docRef,

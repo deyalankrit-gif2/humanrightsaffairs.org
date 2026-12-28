@@ -40,7 +40,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useCollection, useFirestore, useMemoFirebase, useUser, useDoc } from '@/firebase'
-import { collection, query, orderBy, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where, writeBatch } from 'firebase/firestore'
+import { collection, query, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where, writeBatch } from 'firebase/firestore'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -251,7 +251,10 @@ export default function MembersPage() {
 
   const membersQuery = useMemoFirebase(() => {
     if (!db) return null;
-    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
+    return query(
+      collection(db, 'memberProfiles'),
+      where('sensitiveDataMigrated', '==', true)
+    );
   }, [db]);
 
   const { data: firestoreMembers, loading: membersLoading } = useCollection(membersQuery);
@@ -383,7 +386,7 @@ export default function MembersPage() {
     if (!isDemiVisible) {
       list = list.filter(m => m.isDemi !== true);
     }
-    return list;
+    return [...list].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [firestoreMembers, isDemiVisible]);
 
   const filteredMembers = members.filter(m => {

@@ -47,7 +47,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useCollection, useFirestore, useMemoFirebase, useUser, useDoc } from '@/firebase'
-import { collection, query, orderBy, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where, getDocs, writeBatch, deleteField } from 'firebase/firestore'
+import { collection, query, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where, writeBatch, deleteField } from 'firebase/firestore'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -229,13 +229,12 @@ export default function MembersPage() {
   const [isSensitiveInfoRevealed, setIsSensitiveInfoRevealed] = useState(false)
   const [editMember, setEditMember] = useState<Member | null>(null)
   const [isSavingEdit, setIsSavingEdit] = useState(false)
-  const [isMigratingSensitiveData, setIsMigratingSensitiveData] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Member | null>(null)
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1)
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
   const [isDeleting, setIsDeleting] = useState(false)
   
-  const { user } = useUser()
+  const { user, loading: authLoading } = useUser()
   const db = useFirestore()
   const { toast } = useToast()
   const isAdmin = user?.email?.trim().toLowerCase() === 'deydhritiman@gmail.com'
@@ -347,10 +346,13 @@ export default function MembersPage() {
 
   const membersQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
-  }, [db, user]);
+    const profiles = collection(db, 'memberProfiles')
+    return isAdmin
+      ? query(profiles)
+      : query(profiles, where('sensitiveDataMigrated', '==', true))
+  }, [db, user, isAdmin]);
 
-  const { data: firestoreMembers, loading: membersLoading } = useCollection(membersQuery);
+  const { data: firestoreMembers, loading: membersLoading, error: membersError } = useCollection(membersQuery);
 
   // Admin controls must also work on the direct /internal/members route.
   // Firestore Security Rules must independently enforce this authorization.
@@ -358,101 +360,10 @@ export default function MembersPage() {
     if (!db || !selectedMemberDetails || !isAdmin) return null
     return doc(db, 'memberPrivateProfiles', selectedMemberDetails.id)
   }, [db, selectedMemberDetails?.id, isAdmin])
-  const { data: selectedPrivateProfile } = useDoc(selectedPrivateProfileRef)
-
-  const handleMigrateSensitiveProfiles = async () => {
-    if (!db || !isAdmin || isMigratingSensitiveData) return
-    setIsMigratingSensitiveData(true)
-    try {
-      const [profileSnapshot, trashSnapshot] = await Promise.all([
-        getDocs(collection(db, 'memberProfiles')),
-        getDocs(collection(db, 'trash'))
-      ])
-      const legacyProfiles = profileSnapshot.docs.filter(profile => {
-        const data = profile.data()
-        return data.sensitiveDataMigrated !== true ||
-          MEMBER_PRIVATE_FIELDS.some(field => field in data)
-      })
-      const legacyTrashItems = trashSnapshot.docs.filter(trashItem => {
-        const data = trashItem.data()
-        return data.sensitiveDataMigrated !== true ||
-          MEMBER_PRIVATE_FIELDS.some(field => field in data)
-      })
-
-      for (let offset = 0; offset < legacyProfiles.length; offset += 200) {
-        const batch = writeBatch(db)
-        const profileBatch = legacyProfiles.slice(offset, offset + 200)
-
-        profileBatch.forEach(profile => {
-          const data = profile.data()
-          const { privateProfile } = splitMemberPrivateFields(data)
-          if (Object.keys(privateProfile).length) {
-            batch.set(
-              doc(db, 'memberPrivateProfiles', profile.id),
-              {
-                ...privateProfile,
-                ...(typeof data.email === 'string' ? { email: data.email.trim().toLowerCase() } : {}),
-                updatedAt: serverTimestamp()
-              },
-              { merge: true }
-            )
-          }
-          batch.update(profile.ref, {
-            ...Object.fromEntries(MEMBER_PRIVATE_FIELDS.map(field => [field, deleteField()])),
-            sensitiveDataMigrated: true,
-            updatedAt: serverTimestamp()
-          })
-        })
-
-        await batch.commit()
-      }
-
-      for (let offset = 0; offset < legacyTrashItems.length; offset += 200) {
-        const batch = writeBatch(db)
-        const trashBatch = legacyTrashItems.slice(offset, offset + 200)
-
-        trashBatch.forEach(trashItem => {
-          const data = trashItem.data()
-          const { privateProfile } = splitMemberPrivateFields(data)
-          const originalMemberId = data.trashMetadata?.originalId || data.originalId || trashItem.id
-          if (
-            data.trashMetadata?.originalCollection === 'memberProfiles' &&
-            Object.keys(privateProfile).length
-          ) {
-            batch.set(
-              doc(db, 'memberPrivateProfiles', originalMemberId),
-              {
-                ...privateProfile,
-                ...(typeof data.email === 'string' ? { email: data.email.trim().toLowerCase() } : {}),
-                updatedAt: serverTimestamp()
-              },
-              { merge: true }
-            )
-          }
-          batch.update(trashItem.ref, {
-            ...Object.fromEntries(MEMBER_PRIVATE_FIELDS.map(field => [field, deleteField()])),
-            sensitiveDataMigrated: true,
-            updatedAt: serverTimestamp()
-          })
-        })
-
-        await batch.commit()
-      }
-
-      toast({
-        title: 'Identity Data Secured',
-        description: `${legacyProfiles.length} profile(s) and ${legacyTrashItems.length} archived record(s) migrated.`
-      })
-    } catch (error: any) {
-      toast({
-        variant: 'destructive',
-        title: 'Migration Failed',
-        description: error?.message || 'Could not migrate member identity data.'
-      })
-    } finally {
-      setIsMigratingSensitiveData(false)
-    }
-  }
+  const { data: selectedPrivateProfileData, loading: selectedPrivateProfileLoading, error: selectedPrivateProfileError } = useDoc(selectedPrivateProfileRef)
+  const selectedPrivateProfile = selectedPrivateProfileData?.id === selectedMemberDetails?.id
+    ? selectedPrivateProfileData
+    : null
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -493,10 +404,22 @@ export default function MembersPage() {
   const editSelectContentCls = "max-h-60 z-[1000001] bg-white"
 
   const openEdit = (member: Member) => {
+    if (selectedPrivateProfileLoading || selectedPrivateProfileError) {
+      toast({
+        variant: "destructive",
+        title: "Protected Profile Not Ready",
+        description: "Wait for the member's protected profile data to load before editing."
+      })
+      return
+    }
     setEditMember({
       ...member,
       aadhaar: (selectedPrivateProfile?.aadhaar ?? member.aadhaar) as string | undefined,
-      pan: (selectedPrivateProfile?.pan ?? member.pan) as string | undefined
+      pan: (selectedPrivateProfile?.pan ?? member.pan) as string | undefined,
+      identityType: (selectedPrivateProfile?.identityType ?? member.identityType) as string | undefined,
+      identityNumber: (selectedPrivateProfile?.identityNumber ?? member.identityNumber) as string | undefined,
+      uploadedDocuments: selectedPrivateProfile?.uploadedDocuments ?? member.uploadedDocuments,
+      documents: selectedPrivateProfile?.documents ?? member.documents
     })
   }
 
@@ -673,9 +596,6 @@ export default function MembersPage() {
       { val: newMember.joiningDate, label: "Issue Date" },
       { val: newMember.phone, label: "Phone Number" },
       { val: newMember.address, label: "Verified Residential Address" },
-      { val: newMember.postOffice, label: "Post Office" },
-      { val: newMember.policeStation, label: "Police Station" },
-      { val: newMember.pinCode, label: "PIN Code" },
       { val: newMember.level, label: "Operational Level" },
       { val: newMember.aadhaar, label: "Aadhaar Card" }
     ];
@@ -746,7 +666,7 @@ export default function MembersPage() {
     if (!isDemiVisible) {
       list = list.filter(m => m.isDemi !== true);
     }
-    return list;
+    return [...list].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [firestoreMembers, isDemiVisible]);
 
   const filteredMembers = members.filter(m => {
@@ -785,6 +705,10 @@ export default function MembersPage() {
       return acc;
     }, {} as Record<string, Record<string, Member[]>>);
 
+  const otherMembers = filteredMembers.filter(m =>
+    !['National', 'State', 'District', 'Sub-Division', 'Block'].includes(m.level)
+  )
+
   const parseMemberDate = (dateStr: string) => {
     if (!dateStr) return undefined;
     try { return parse(dateStr, "PPP", new Date()); } catch { return undefined; }
@@ -792,13 +716,14 @@ export default function MembersPage() {
 
   const selectedMemberPhoto = selectedMemberDetails ? getSavedMemberPhoto(selectedMemberDetails) : null
   const selectedMemberDocuments = selectedMemberDetails
-    ? getSavedDocuments({ ...selectedMemberDetails, ...selectedPrivateProfile })
+    ? getSavedDocuments({ ...selectedMemberDetails, ...(selectedPrivateProfile || {}) })
     : []
   const canRevealIdentity = isAdmin && isSensitiveInfoRevealed
 
   const MemberGrid = ({ items }: { items: Member[] }) => (
     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3 md:gap-4 overflow-visible">
       {items.map((member) => {
+        const displayName = profileValue(member.name)
         const nameLower = (member.name || '').toLowerCase();
         const genderKey = (member.gender || '').trim().toLowerCase();
         const isMs = nameLower.startsWith('ms.') || nameLower.startsWith('mrs.') || nameLower.startsWith('miss');
@@ -838,12 +763,12 @@ export default function MembersPage() {
             </div>
             <CardHeader className="p-0">
               <div className="relative aspect-square overflow-hidden bg-slate-100 dark:bg-slate-800 rounded-t-2xl">
-                <Image src={displayImg!} alt={member.name} fill className="object-cover" />
+                <Image src={displayImg!} alt={displayName} fill className="object-cover" />
                 {isOfficeBearer && <div className="absolute top-1 left-1 bg-white/50 backdrop-blur-sm rounded-full p-0.5"><Star className="w-3 h-3 text-accent fill-accent" /></div>}
               </div>
             </CardHeader>
             <CardContent className="p-1.5 space-y-1">
-              <h3 className="font-headline font-bold text-[8px] sm:text-[10px] text-primary dark:text-white leading-tight truncate">{member.name}</h3>
+              <h3 className="font-headline font-bold text-[8px] sm:text-[10px] text-primary dark:text-white leading-tight truncate">{displayName}</h3>
               <div className="flex items-center gap-1 text-[6px] sm:text-[8px] text-muted-foreground truncate uppercase"><MapPin className="w-2 h-2 text-accent" /> {member.stateName || 'National'}</div>
             </CardContent>
           </Card>
@@ -878,19 +803,10 @@ export default function MembersPage() {
 
           {isAdmin && (
             <div className="mx-auto mb-6 max-w-2xl rounded-2xl border border-amber-300/40 bg-amber-950/30 p-4 text-left">
-              <p className="text-sm font-bold text-amber-100">Identity data migration</p>
+              <p className="text-sm font-bold text-amber-100">Identity data migration is paused</p>
               <p className="mt-1 text-xs text-amber-100/80">
-                Secure identity numbers and uploaded documents in existing and archived records. After deploying this app and the updated Firestore rules, run this once as root. Older records stay hidden from non-admin views until migrated.
+                A complete backup has not been verified. Existing profiles are being read in place; no records are being migrated or rewritten.
               </p>
-              <Button
-                type="button"
-                onClick={handleMigrateSensitiveProfiles}
-                disabled={isMigratingSensitiveData}
-                className="mt-3 rounded-xl bg-amber-300 text-slate-950 hover:bg-amber-200"
-              >
-                {isMigratingSensitiveData && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {isMigratingSensitiveData ? 'Securing records…' : 'Secure existing member and trash records'}
-              </Button>
             </div>
           )}
           
@@ -1208,8 +1124,20 @@ export default function MembersPage() {
 
       <section className="py-16">
         <div className="container mx-auto px-4 space-y-24">
-          {membersLoading ? (
+          {authLoading || membersLoading ? (
             <div className="text-center py-20"><Loader2 className="w-10 h-10 animate-spin text-accent mx-auto" /></div>
+          ) : !user ? (
+            <p className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center text-sm text-amber-900">
+              Sign in with an authorized account to load the Internal Members Registry.
+            </p>
+          ) : membersError ? (
+            <p role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-800">
+              Could not load member profiles: {membersError.message}
+            </p>
+          ) : members.length === 0 ? (
+            <p className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
+              No member profiles were returned from the existing memberProfiles collection.
+            </p>
           ) : (
             <>
               {centralMembers.length > 0 && (
@@ -1256,6 +1184,12 @@ export default function MembersPage() {
                       return <div key={key}><SectionHeading title={`${block} Block · ${subdivision}, ${district}, ${state}`} icon={Building2} color="text-amber-600 border-amber-100" /><MemberGrid items={items} /></div>
                     })}
                   </div>
+                </div>
+              )}
+              {otherMembers.length > 0 && (
+                <div>
+                  <SectionHeading title="Other Member Records" icon={Users} color="text-slate-600 border-slate-200" />
+                  <MemberGrid items={otherMembers} />
                 </div>
               )}
             </>
@@ -1371,11 +1305,19 @@ export default function MembersPage() {
                     )}
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <ProfileField label="Aadhaar Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.aadhaar) : maskedIdentity(selectedPrivateProfile?.aadhaar)} />
-                    <ProfileField label="PAN Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.pan) : maskedIdentity(selectedPrivateProfile?.pan)} />
-                    <ProfileField label="Identity Type" value={selectedPrivateProfile?.identityType} />
-                    <ProfileField label="Identity Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.identityNumber) : maskedIdentity(selectedPrivateProfile?.identityNumber)} />
+                    <ProfileField label="Aadhaar Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.aadhaar ?? selectedMemberDetails.aadhaar) : maskedIdentity(selectedPrivateProfile?.aadhaar ?? selectedMemberDetails.aadhaar)} />
+                    <ProfileField label="PAN Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.pan ?? selectedMemberDetails.pan) : maskedIdentity(selectedPrivateProfile?.pan ?? selectedMemberDetails.pan)} />
+                    <ProfileField label="Identity Type" value={selectedPrivateProfile?.identityType ?? selectedMemberDetails.identityType} />
+                    <ProfileField label="Identity Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.identityNumber ?? selectedMemberDetails.identityNumber) : maskedIdentity(selectedPrivateProfile?.identityNumber ?? selectedMemberDetails.identityNumber)} />
                   </div>
+                  {isAdmin && selectedPrivateProfileLoading && (
+                    <p role="status" className="text-xs text-slate-500">Loading protected identity information…</p>
+                  )}
+                  {isAdmin && selectedPrivateProfileError && (
+                    <p role="alert" className="text-xs text-red-700">
+                      Could not load the protected profile for this Member ID: {selectedPrivateProfileError.message}
+                    </p>
+                  )}
                   {!isAdmin && (
                     <p className="text-xs text-slate-500">Full identity values are restricted to authorized registry administrators.</p>
                   )}
