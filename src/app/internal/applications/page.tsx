@@ -4,7 +4,7 @@
 import React, { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useUser, useCollection, useFirestore, useMemoFirebase } from '@/firebase'
-import { collection, query, orderBy, doc, updateDoc, addDoc, serverTimestamp } from 'firebase/firestore'
+import { collection, query, orderBy, doc, updateDoc, addDoc, serverTimestamp, writeBatch } from 'firebase/firestore'
 import { Footer } from '@/components/footer'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -64,6 +64,7 @@ import { format, parse, addYears } from "date-fns"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
+import { splitMemberPrivateFields } from '@/lib/member-profile-privacy'
 import Image from 'next/image'
 import { INDIA_DATA } from '@/lib/india-data'
 
@@ -96,6 +97,11 @@ export default function InternalApplicationsPage() {
     postOffice: '',
     policeStation: '',
     pinCode: '',
+    aadhaar: '',
+    pan: '',
+    identityType: '',
+    identityNumber: '',
+    uploadedDocuments: [] as unknown[],
     level: 'National' as 'National' | 'State' | 'District',
     status: 'Active',
     memberId: '',
@@ -187,6 +193,11 @@ export default function InternalApplicationsPage() {
       postOffice: app.postOffice || '',
       policeStation: app.policeStation || '',
       pinCode: app.pinCode || '',
+      aadhaar: app.aadhaar || app.aadhaarUID || '',
+      pan: app.pan || app.panNumber || '',
+      identityType: app.identityType || '',
+      identityNumber: app.identityNumber || '',
+      uploadedDocuments: app.uploadedDocuments || app.documents || [],
       level: app.level || 'National',
       status: 'Active',
       memberId: generateMemberId(),
@@ -230,12 +241,25 @@ export default function InternalApplicationsPage() {
       const { honorific, ...data } = newMember;
       const finalName = honorific ? `${honorific} ${data.name}` : data.name;
       
-      await addDoc(collection(db, 'memberProfiles'), { 
-        ...data, 
+      const { publicProfile, privateProfile } = splitMemberPrivateFields({
+        ...data,
         name: finalName,
         createdAt: serverTimestamp(),
-        isDemi: false 
+        personalCommissioningDate: serverTimestamp(),
+        commissionedBy: user?.email || user?.uid || '',
+        finalCommissioningStatus: 'Completed',
+        isDemi: false,
+        sensitiveDataMigrated: true
       })
+      const memberRef = doc(collection(db, 'memberProfiles'))
+      const batch = writeBatch(db)
+      batch.set(memberRef, publicProfile)
+      batch.set(doc(db, 'memberPrivateProfiles', memberRef.id), {
+        ...privateProfile,
+        ...(typeof data.email === 'string' ? { email: data.email.trim().toLowerCase() } : {}),
+        updatedAt: serverTimestamp()
+      })
+      await batch.commit()
       toast({ title: "Personnel Commissioned", description: "Record established in national registry." })
       setIsAddingMember(false)
       setIsCommissioningOpen(false)

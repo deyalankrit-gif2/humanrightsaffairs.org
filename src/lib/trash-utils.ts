@@ -17,6 +17,7 @@ import {
 import { User } from 'firebase/auth';
 import { errorEmitter } from '@/firebase/error-emitter';
 import { FirestorePermissionError, type SecurityRuleContext } from '@/firebase/errors';
+import { splitMemberPrivateFields } from '@/lib/member-profile-privacy';
 
 export type TrashItemMetadata = {
   originalId: string;
@@ -63,8 +64,12 @@ export async function moveToTrash(
   const now = new Date();
   const permanentDeletionDate = new Date(now.getTime() + (retentionDays * 24 * 60 * 60 * 1000));
 
+  const { publicProfile, privateProfile } = collectionName === 'memberProfiles'
+    ? splitMemberPrivateFields(item)
+    : { publicProfile: item, privateProfile: {} };
   const trashData = {
-    ...item,
+    ...publicProfile,
+    sensitiveDataMigrated: true,
     trashMetadata: {
       originalId: item.id,
       originalCollection: collectionName,
@@ -80,6 +85,13 @@ export async function moveToTrash(
 
   // 1. Establish in Trash
   batch.set(trashRef, trashData);
+  if (collectionName === 'memberProfiles' && Object.keys(privateProfile).length) {
+    batch.set(doc(db, 'memberPrivateProfiles', item.id), {
+      ...privateProfile,
+      ...(typeof item.email === 'string' ? { email: item.email.trim().toLowerCase() } : {}),
+      updatedAt: serverTimestamp()
+    }, { merge: true });
+  }
   
   // 2. Erase from active collection
   batch.delete(originalRef);
@@ -104,6 +116,7 @@ export async function moveToTrash(
         requestResourceData: trashData,
       } satisfies SecurityRuleContext);
       errorEmitter.emit('permission-error', permissionError);
+      throw serverError;
     });
 }
 
@@ -119,6 +132,11 @@ export async function restoreFromTrash(db: Firestore, user: User | null, trashIt
   const originalRef = doc(db, originalCollection, originalId);
 
   const { trashMetadata, ...originalData } = trashItem;
+  if (originalCollection === 'memberProfiles') {
+    originalData.sensitiveDataMigrated = true;
+  } else {
+    delete originalData.sensitiveDataMigrated;
+  }
 
   // 1. Re-establish in original collection
   batch.set(originalRef, {
@@ -140,7 +158,6 @@ export async function restoreFromTrash(db: Firestore, user: User | null, trashIt
     timestamp: serverTimestamp(),
     action: "MEMBER_RESTORED"
   });
-
   // 4. Dispatch (Non-blocking)
   return batch.commit()
     .catch(async (serverError) => {
@@ -150,6 +167,7 @@ export async function restoreFromTrash(db: Firestore, user: User | null, trashIt
         requestResourceData: originalData,
       } satisfies SecurityRuleContext);
       errorEmitter.emit('permission-error', permissionError);
+      throw serverError;
     });
 }
 
@@ -163,6 +181,9 @@ export async function permanentPurge(db: Firestore, user: User | null, trashItem
   const trashRef = doc(db, 'trash', trashItem.id);
   
   batch.delete(trashRef);
+  if (trashItem.trashMetadata?.originalCollection === 'memberProfiles') {
+    batch.delete(doc(db, 'memberPrivateProfiles', trashItem.trashMetadata.originalId));
+  }
 
   // Log Audit
   const auditRef = doc(collection(db, 'deletion_audit_logs'));
@@ -181,5 +202,6 @@ export async function permanentPurge(db: Firestore, user: User | null, trashItem
         operation: 'delete',
       } satisfies SecurityRuleContext);
       errorEmitter.emit('permission-error', permissionError);
+      throw serverError;
     });
 }

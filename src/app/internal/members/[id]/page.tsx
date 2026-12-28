@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react'
 import { useRouter, useParams, useSearchParams } from 'next/navigation'
 import { useUser, useFirestore, useDoc, useMemoFirebase } from '@/firebase'
-import { doc, updateDoc, serverTimestamp } from 'firebase/firestore'
+import { doc, updateDoc, serverTimestamp, writeBatch, deleteField } from 'firebase/firestore'
 import { Footer } from '@/components/footer'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -32,7 +32,9 @@ import {
   Home,
   Camera,
   Hash,
-  Trash2
+  Trash2,
+  Eye,
+  EyeOff
 } from 'lucide-react'
 import {
   Popover,
@@ -48,6 +50,7 @@ import { PlaceHolderImages } from '@/lib/placeholder-images'
 import { INDIA_DATA } from '@/lib/india-data'
 import { cn } from '@/lib/utils'
 import { DeleteMemberWorkflow } from '@/components/delete-member-workflow'
+import { MEMBER_PRIVATE_FIELDS, splitMemberPrivateFields } from '@/lib/member-profile-privacy'
 
 export default function MemberDetailsPage() {
   const { user, loading: authLoading } = useUser()
@@ -62,6 +65,8 @@ export default function MemberDetailsPage() {
   const [isSaving, setIsSaving] = useState(false)
   const [editForm, setEditForm] = useState<any>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [isSensitiveInfoRevealed, setIsSensitiveInfoRevealed] = useState(false)
+  const isRootAdmin = user?.email?.trim().toLowerCase() === 'deydhritiman@gmail.com'
 
   const docRef = useMemoFirebase(() => {
     if (!db || !memberId || !user) return null;
@@ -69,6 +74,18 @@ export default function MemberDetailsPage() {
   }, [db, memberId, user]);
 
   const { data: profile, loading: profileLoading } = useDoc(docRef);
+  const privateProfileRef = useMemoFirebase(() => {
+    if (!db || !memberId || !user || !isRootAdmin) return null
+    return doc(db, 'memberPrivateProfiles', memberId)
+  }, [db, memberId, user, isRootAdmin])
+  const { data: privateProfile } = useDoc(privateProfileRef)
+  const maskIdentity = (value: unknown) => {
+    const identity = typeof value === 'string' ? value.replace(/\s/g, '') : ''
+    if (!identity) return 'Not Available'
+    return identity.length <= 4
+      ? '*'.repeat(identity.length)
+      : `${'*'.repeat(identity.length - 4)}${identity.slice(-4)}`
+  }
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -80,10 +97,11 @@ export default function MemberDetailsPage() {
     if (profile) {
       setEditForm({
         ...profile,
+        ...(isRootAdmin ? privateProfile : {}),
         designationCategory: profile.designationCategory || (profile.designation === 'General Member' ? 'General Member' : profile.designation === 'Board Member' ? 'Board Member' : profile.designation === 'Volunteer' ? 'Volunteer' : 'Office-bearing Member')
       })
     }
-  }, [profile])
+  }, [profile, privateProfile, isRootAdmin])
 
   // Auto-calculate expiry date for the editor
   useEffect(() => {
@@ -114,13 +132,25 @@ export default function MemberDetailsPage() {
   }
 
   const handleSave = async () => {
-    if (!docRef) return
+    if (!docRef || !db || !editForm) return
     setIsSaving(true)
     try {
-      await updateDoc(docRef, {
-        ...editForm,
+      const { publicProfile, privateProfile: privateEdits } = splitMemberPrivateFields(editForm)
+      const batch = writeBatch(db)
+      batch.update(docRef, {
+        ...publicProfile,
+        ...Object.fromEntries(MEMBER_PRIVATE_FIELDS.map(field => [field, deleteField()])),
+        sensitiveDataMigrated: true,
         updatedAt: serverTimestamp()
       })
+      if (isRootAdmin) {
+        batch.set(doc(db, 'memberPrivateProfiles', memberId), {
+          ...privateEdits,
+          ...(editForm.email ? { email: editForm.email.trim().toLowerCase() } : {}),
+          updatedAt: serverTimestamp()
+        }, { merge: true })
+      }
+      await batch.commit()
       toast({ title: "Personnel Record Updated", description: "Changes committed to national registry." })
       setIsEditing(false)
     } catch (error: any) {
@@ -416,7 +446,7 @@ export default function MemberDetailsPage() {
                         </div>
                      </div>
 
-                     <div className="grid md:grid-cols-2 gap-4">
+                     {isRootAdmin && <div className="grid md:grid-cols-2 gap-4">
                         <div className="space-y-1">
                            <Label className="text-[10px] uppercase font-bold text-slate-500">Aadhaar Card Number *</Label>
                            <Input 
@@ -436,7 +466,7 @@ export default function MemberDetailsPage() {
                               className="font-mono border-2 border-black h-11"
                            />
                         </div>
-                     </div>
+                     </div>}
 
                      <div className="space-y-1">
                        <Label className="text-[10px] uppercase font-bold text-slate-500">Residential Address *</Label>
@@ -471,8 +501,18 @@ export default function MemberDetailsPage() {
                         <div>
                           <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mb-1">Identification</p>
                           <div className="space-y-2">
-                             <p className="text-sm font-bold text-primary flex items-center gap-2"><Hash className="w-3.5 h-3.5 text-accent" /> Aadhaar: <span className="font-mono">{profile.aadhaar || 'Pending'}</span></p>
-                             <p className="text-sm font-bold text-primary flex items-center gap-2"><Hash className="w-3.5 h-3.5 text-accent" /> PAN: <span className="font-mono uppercase">{profile.pan || 'N/A'}</span></p>
+                              {isRootAdmin ? (
+                                <>
+                                  <Button type="button" variant="outline" size="sm" onClick={() => setIsSensitiveInfoRevealed(value => !value)} className="mb-2 h-8 rounded-lg text-[10px] font-bold">
+                                    {isSensitiveInfoRevealed ? <EyeOff className="mr-2 h-3.5 w-3.5" /> : <Eye className="mr-2 h-3.5 w-3.5" />}
+                                    {isSensitiveInfoRevealed ? 'Mask Identity' : 'Reveal Identity'}
+                                  </Button>
+                                  <p className="text-sm font-bold text-primary flex items-center gap-2"><Hash className="w-3.5 h-3.5 text-accent" /> Aadhaar: <span className="font-mono">{isSensitiveInfoRevealed ? privateProfile?.aadhaar || 'Not Available' : maskIdentity(privateProfile?.aadhaar)}</span></p>
+                                  <p className="text-sm font-bold text-primary flex items-center gap-2"><Hash className="w-3.5 h-3.5 text-accent" /> PAN: <span className="font-mono uppercase">{isSensitiveInfoRevealed ? privateProfile?.pan || 'Not Available' : maskIdentity(privateProfile?.pan)}</span></p>
+                                </>
+                              ) : (
+                                <p className="text-sm font-bold text-slate-500">Identity details are restricted to registry administrators.</p>
+                              )}
                           </div>
                         </div>
                         <div>

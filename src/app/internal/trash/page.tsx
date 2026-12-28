@@ -3,7 +3,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useUser, useFirestore, useCollection, useMemoFirebase } from '@/firebase';
-import { collection, query, orderBy, serverTimestamp, deleteDoc, doc, addDoc } from 'firebase/firestore';
+import { collection, query, orderBy, serverTimestamp, deleteDoc, doc, addDoc, where } from 'firebase/firestore';
 import { 
   Trash2, 
   RotateCcw, 
@@ -59,6 +59,7 @@ export default function RecycleBinPage() {
   const [search, setSearch] = useState('');
   const [isActionLoading, setIsActionLoading] = useState<string | null>(null);
   const [manualPurgeItem, setManualPurgeItem] = useState<any>(null);
+  const isRootAdmin = user?.email?.trim().toLowerCase() === 'deydhritiman@gmail.com';
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -68,8 +69,11 @@ export default function RecycleBinPage() {
 
   const trashQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    return query(collection(db, 'trash'), orderBy('trashMetadata.deletedAt', 'desc'));
-  }, [db, user]);
+    const trash = collection(db, 'trash');
+    return isRootAdmin
+      ? query(trash, orderBy('trashMetadata.deletedAt', 'desc'))
+      : query(trash, where('sensitiveDataMigrated', '==', true), orderBy('trashMetadata.deletedAt', 'desc'));
+  }, [db, user, isRootAdmin]);
 
   const { data: trashItems, loading: dataLoading } = useCollection(trashQuery);
 

@@ -36,14 +36,18 @@ import {
   Info,
   Pencil,
   Trash2,
-  AlertTriangle
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  Printer,
+  FileText
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useCollection, useFirestore, useMemoFirebase, useUser, useDoc } from '@/firebase'
-import { collection, query, orderBy, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where } from 'firebase/firestore'
+import { collection, query, orderBy, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where, getDocs, writeBatch, deleteField } from 'firebase/firestore'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -84,6 +88,7 @@ import { INDIA_DATA } from '@/lib/india-data'
 import WEST_BENGAL_LOCATION_DATA from '@/lib/west-bengal-location-data.json'
 import { cn } from '@/lib/utils'
 import Link from 'next/link'
+import { MEMBER_PRIVATE_FIELDS, splitMemberPrivateFields } from '@/lib/member-profile-privacy'
 
 type Member = {
   id: string
@@ -92,6 +97,7 @@ type Member = {
   designationCategory?: string
   designation: string
   level: "National" | "State" | "District" | "Sub-Division" | "Block"
+  operationLevel?: string
   stateName?: string
   districtName?: string
   subdivisionName?: string
@@ -115,7 +121,82 @@ type Member = {
   isDemi?: boolean
   aadhaar?: string
   pan?: string
+  identityType?: string
+  identityNumber?: string
+  uploadedDocuments?: unknown
+  documents?: unknown
+  personalCommissioningDate?: unknown
+  commissionedBy?: string
+  finalCommissioningStatus?: string
+  createdAt?: unknown
+  sensitiveDataMigrated?: boolean
 }
+
+const NOT_AVAILABLE = 'Not Available'
+
+const profileValue = (value: unknown): string =>
+  typeof value === 'string' || typeof value === 'number'
+    ? String(value).trim() || NOT_AVAILABLE
+    : NOT_AVAILABLE
+
+const profileDate = (value: unknown): string => {
+  if (typeof value === 'string') return value.trim() || NOT_AVAILABLE
+
+  let date: Date | null = value instanceof Date ? value : null
+  if (
+    !date &&
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof value.toDate === 'function'
+  ) {
+    date = value.toDate()
+  }
+
+  return date && !Number.isNaN(date.getTime()) ? format(date, 'PPP') : NOT_AVAILABLE
+}
+
+const maskedIdentity = (value: unknown): string => {
+  const identity = typeof value === 'string' ? value.replace(/\s/g, '') : ''
+  if (!identity) return NOT_AVAILABLE
+  return identity.length <= 4
+    ? '*'.repeat(identity.length)
+    : `${'*'.repeat(identity.length - 4)}${identity.slice(-4)}`
+}
+
+type SavedMemberDocument = { label: string; url?: string }
+
+const getSavedDocuments = (member: Member): SavedMemberDocument[] => {
+  const saved = member.uploadedDocuments ?? member.documents
+  const items = Array.isArray(saved) ? saved : saved ? [saved] : []
+
+  return items.flatMap((item, index) => {
+    if (typeof item === 'string' && item.trim()) {
+      return [{
+        label: item,
+        ...( /^https?:\/\//i.test(item) ? { url: item } : {})
+      }]
+    }
+
+    if (!item || typeof item !== 'object') return []
+    const record = item as Record<string, unknown>
+    const label = profileValue(record.name ?? record.fileName ?? record.title ?? record.label)
+    const rawUrl = record.url ?? record.downloadURL ?? record.fileUrl
+    const url = typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl) ? rawUrl : undefined
+
+    return [{
+      label: label === NOT_AVAILABLE ? `Document ${index + 1}` : label,
+      ...(url ? { url } : {})
+    }]
+  })
+}
+
+const ProfileField = ({ label, value }: { label: string; value: unknown }) => (
+  <div className="min-w-0 rounded-xl border border-slate-100 bg-white p-3 dark:border-slate-800 dark:bg-slate-950">
+    <p className="mb-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
+    <p className="break-words text-sm font-semibold text-slate-800 dark:text-slate-100">{profileValue(value)}</p>
+  </div>
+)
 
 type WestBengalDistrictData = {
   subDivisions: string[]
@@ -145,8 +226,10 @@ export default function MembersPage() {
   const [isMirror, setIsMirror] = useState(false)
   const [isDialogOpen, setIsAddingDialogOpen] = useState(false)
   const [selectedMemberDetails, setSelectedMemberDetails] = useState<Member | null>(null)
+  const [isSensitiveInfoRevealed, setIsSensitiveInfoRevealed] = useState(false)
   const [editMember, setEditMember] = useState<Member | null>(null)
   const [isSavingEdit, setIsSavingEdit] = useState(false)
+  const [isMigratingSensitiveData, setIsMigratingSensitiveData] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Member | null>(null)
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1)
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
@@ -155,6 +238,7 @@ export default function MembersPage() {
   const { user } = useUser()
   const db = useFirestore()
   const { toast } = useToast()
+  const isAdmin = user?.email?.trim().toLowerCase() === 'deydhritiman@gmail.com'
 
   type MemberFormState = {
     honorific: string
@@ -263,14 +347,115 @@ export default function MembersPage() {
 
   const membersQuery = useMemoFirebase(() => {
     if (!db) return null;
-    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
-  }, [db]);
+    const profiles = collection(db, 'memberProfiles')
+    return isAdmin
+      ? query(profiles, orderBy('name', 'asc'))
+      : query(profiles, where('sensitiveDataMigrated', '==', true), orderBy('name', 'asc'))
+  }, [db, isAdmin]);
 
   const { data: firestoreMembers, loading: membersLoading } = useCollection(membersQuery);
 
   // Admin controls must also work on the direct /internal/members route.
   // Firestore Security Rules must independently enforce this authorization.
-  const isAdmin = user?.email?.trim().toLowerCase() === 'deydhritiman@gmail.com'
+  const selectedPrivateProfileRef = useMemoFirebase(() => {
+    if (!db || !selectedMemberDetails || !isAdmin) return null
+    return doc(db, 'memberPrivateProfiles', selectedMemberDetails.id)
+  }, [db, selectedMemberDetails?.id, isAdmin])
+  const { data: selectedPrivateProfile } = useDoc(selectedPrivateProfileRef)
+
+  const handleMigrateSensitiveProfiles = async () => {
+    if (!db || !isAdmin || isMigratingSensitiveData) return
+    setIsMigratingSensitiveData(true)
+    try {
+      const [profileSnapshot, trashSnapshot] = await Promise.all([
+        getDocs(collection(db, 'memberProfiles')),
+        getDocs(collection(db, 'trash'))
+      ])
+      const legacyProfiles = profileSnapshot.docs.filter(profile => {
+        const data = profile.data()
+        return data.sensitiveDataMigrated !== true ||
+          MEMBER_PRIVATE_FIELDS.some(field => field in data)
+      })
+      const legacyTrashItems = trashSnapshot.docs.filter(trashItem => {
+        const data = trashItem.data()
+        return data.sensitiveDataMigrated !== true ||
+          MEMBER_PRIVATE_FIELDS.some(field => field in data)
+      })
+
+      for (let offset = 0; offset < legacyProfiles.length; offset += 200) {
+        const batch = writeBatch(db)
+        const profileBatch = legacyProfiles.slice(offset, offset + 200)
+
+        profileBatch.forEach(profile => {
+          const data = profile.data()
+          const { privateProfile } = splitMemberPrivateFields(data)
+          if (Object.keys(privateProfile).length) {
+            batch.set(
+              doc(db, 'memberPrivateProfiles', profile.id),
+              {
+                ...privateProfile,
+                ...(typeof data.email === 'string' ? { email: data.email.trim().toLowerCase() } : {}),
+                updatedAt: serverTimestamp()
+              },
+              { merge: true }
+            )
+          }
+          batch.update(profile.ref, {
+            ...Object.fromEntries(MEMBER_PRIVATE_FIELDS.map(field => [field, deleteField()])),
+            sensitiveDataMigrated: true,
+            updatedAt: serverTimestamp()
+          })
+        })
+
+        await batch.commit()
+      }
+
+      for (let offset = 0; offset < legacyTrashItems.length; offset += 200) {
+        const batch = writeBatch(db)
+        const trashBatch = legacyTrashItems.slice(offset, offset + 200)
+
+        trashBatch.forEach(trashItem => {
+          const data = trashItem.data()
+          const { privateProfile } = splitMemberPrivateFields(data)
+          const originalMemberId = data.trashMetadata?.originalId || data.originalId || trashItem.id
+          if (
+            data.trashMetadata?.originalCollection === 'memberProfiles' &&
+            Object.keys(privateProfile).length
+          ) {
+            batch.set(
+              doc(db, 'memberPrivateProfiles', originalMemberId),
+              {
+                ...privateProfile,
+                ...(typeof data.email === 'string' ? { email: data.email.trim().toLowerCase() } : {}),
+                updatedAt: serverTimestamp()
+              },
+              { merge: true }
+            )
+          }
+          batch.update(trashItem.ref, {
+            ...Object.fromEntries(MEMBER_PRIVATE_FIELDS.map(field => [field, deleteField()])),
+            sensitiveDataMigrated: true,
+            updatedAt: serverTimestamp()
+          })
+        })
+
+        await batch.commit()
+      }
+
+      toast({
+        title: 'Identity Data Secured',
+        description: `${legacyProfiles.length} profile(s) and ${legacyTrashItems.length} archived record(s) migrated.`
+      })
+    } catch (error: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Migration Failed',
+        description: error?.message || 'Could not migrate member identity data.'
+      })
+    } finally {
+      setIsMigratingSensitiveData(false)
+    }
+  }
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -295,12 +480,27 @@ export default function MembersPage() {
     return (isCustomPhoto ? member.imageId : (PlaceHolderImages.find(i => i.id === member.imageId)?.imageUrl || fallback)) as string
   }
 
+  const getSavedMemberPhoto = (member: Member) => {
+    const photo = member.imageId
+    return typeof photo === 'string' && (
+      /^data:image\//i.test(photo) ||
+      /^https?:\/\//i.test(photo) ||
+      (photo.startsWith('/') && !photo.startsWith('//'))
+    )
+      ? photo
+      : null
+  }
+
   const editLabelCls = "text-[10px] font-bold uppercase text-slate-500 ml-1"
   const editInputCls = "h-11 rounded-xl border-2 border-black bg-slate-50 dark:bg-slate-800"
   const editSelectContentCls = "max-h-60 z-[1000001] bg-white"
 
   const openEdit = (member: Member) => {
-    setEditMember({ ...member })
+    setEditMember({
+      ...member,
+      aadhaar: (selectedPrivateProfile?.aadhaar ?? member.aadhaar) as string | undefined,
+      pan: (selectedPrivateProfile?.pan ?? member.pan) as string | undefined
+    })
   }
 
   // Keeps the expiry date in step with the issue date and term
@@ -361,7 +561,9 @@ export default function MembersPage() {
     setIsSavingEdit(true)
     try {
       const m = editMember
-      await updateDoc(doc(db, 'memberProfiles', m.id), {
+      const { privateProfile } = splitMemberPrivateFields(m)
+      const batch = writeBatch(db)
+      batch.update(doc(db, 'memberProfiles', m.id), {
         name: m.name.trim(),
         gender: m.gender ?? '',
         bloodGroup: m.bloodGroup ?? '',
@@ -382,8 +584,8 @@ export default function MembersPage() {
         expiryDate: m.expiryDate ?? '',
         phone: m.phone ?? '',
         email: m.email ?? '',
-        aadhaar: m.aadhaar ?? '',
-        pan: m.pan ?? '',
+        sensitiveDataMigrated: true,
+        ...Object.fromEntries(MEMBER_PRIVATE_FIELDS.map(field => [field, deleteField()])),
         address: m.address ?? '',
         postOffice: m.postOffice ?? '',
         policeStation: m.policeStation ?? '',
@@ -391,6 +593,12 @@ export default function MembersPage() {
         imageId: m.imageId ?? '',
         updatedAt: serverTimestamp()
       })
+      batch.set(doc(db, 'memberPrivateProfiles', m.id), {
+        ...privateProfile,
+        ...(m.email ? { email: m.email.trim().toLowerCase() } : {}),
+        updatedAt: serverTimestamp()
+      }, { merge: true })
+      await batch.commit()
       toast({ title: "Member Updated", description: "Changes saved to the registry." })
       setSelectedMemberDetails({ ...m, name: m.name.trim() })
       setEditMember(null)
@@ -413,7 +621,10 @@ export default function MembersPage() {
     if (!isAdmin || !db || !deleteTarget || !isDeleteWordTyped) return
     setIsDeleting(true)
     try {
-      await deleteDoc(doc(db, 'memberProfiles', deleteTarget.id))
+      const batch = writeBatch(db)
+      batch.delete(doc(db, 'memberProfiles', deleteTarget.id))
+      batch.delete(doc(db, 'memberPrivateProfiles', deleteTarget.id))
+      await batch.commit()
       toast({ title: "Member Deleted", description: "The record was permanently removed." })
       setSelectedMemberDetails(null)
       closeDeleteFlow()
@@ -501,12 +712,22 @@ export default function MembersPage() {
       const { honorific, ...data } = newMember;
       const finalName = honorific ? `${honorific} ${data.name}` : data.name;
 
-      await addDoc(collection(db, 'memberProfiles'), {
+      const { publicProfile, privateProfile } = splitMemberPrivateFields({
         ...data,
         name: finalName,
         createdAt: serverTimestamp(),
-        isDemi: false
+        isDemi: false,
+        sensitiveDataMigrated: true
       })
+      const memberRef = doc(collection(db, 'memberProfiles'))
+      const batch = writeBatch(db)
+      batch.set(memberRef, publicProfile)
+      batch.set(doc(db, 'memberPrivateProfiles', memberRef.id), {
+        ...privateProfile,
+        ...(typeof data.email === 'string' ? { email: data.email.trim().toLowerCase() } : {}),
+        updatedAt: serverTimestamp()
+      })
+      await batch.commit()
       toast({ title: "Success", description: "New member record established." })
       setIsAdding(false)
       setIsAddingDialogOpen(false)
@@ -572,6 +793,12 @@ export default function MembersPage() {
     try { return parse(dateStr, "PPP", new Date()); } catch { return undefined; }
   }
 
+  const selectedMemberPhoto = selectedMemberDetails ? getSavedMemberPhoto(selectedMemberDetails) : null
+  const selectedMemberDocuments = selectedMemberDetails
+    ? getSavedDocuments({ ...selectedMemberDetails, ...selectedPrivateProfile })
+    : []
+  const canRevealIdentity = isAdmin && isSensitiveInfoRevealed
+
   const MemberGrid = ({ items }: { items: Member[] }) => (
     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3 md:gap-4 overflow-visible">
       {items.map((member) => {
@@ -594,10 +821,19 @@ export default function MembersPage() {
             className="relative z-0 overflow-visible transition-transform duration-300 ease-out [@media(hover:hover)]:hover:z-[100] [@media(hover:hover)]:hover:scale-[2] [@media(hover:hover)]:hover:transform-gpu"
           >
           <Card
-            onClick={() => setSelectedMemberDetails(member)}
+            onClick={() => {
+              setIsSensitiveInfoRevealed(false)
+              setSelectedMemberDetails(member)
+            }}
             role="button"
             tabIndex={0}
-            onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedMemberDetails(member) } }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                setIsSensitiveInfoRevealed(false)
+                setSelectedMemberDetails(member)
+              }
+            }}
             className="group relative w-full cursor-pointer rounded-2xl border border-slate-100 bg-white shadow-sm transition-shadow duration-300 hover:shadow-2xl dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="p-1.5 md:p-2 pb-0 text-center">
@@ -635,7 +871,6 @@ export default function MembersPage() {
   const blocksList = selectedState === WEST_BENGAL_LOCATION_DATA.state && selectedDistrict && selectedSubdivision
     ? getBlocks(selectedState, selectedDistrict, selectedSubdivision)
     : [];
-
   return (
     <main className="min-h-screen bg-slate-50 dark:bg-slate-950 w-full overflow-x-hidden">
       <section className="pt-32 pb-20 bg-primary text-primary-foreground relative overflow-hidden">
@@ -643,6 +878,24 @@ export default function MembersPage() {
         <div className="container mx-auto px-4 text-center relative z-10">
           <Badge className="bg-accent text-primary font-black px-4 py-1.5 uppercase tracking-widest text-[10px] mb-6">Verified Registry</Badge>
           <h1 className="text-4xl md:text-7xl font-headline font-bold mb-6">Our <span className="text-accent italic">Members</span></h1>
+
+          {isAdmin && (
+            <div className="mx-auto mb-6 max-w-2xl rounded-2xl border border-amber-300/40 bg-amber-950/30 p-4 text-left">
+              <p className="text-sm font-bold text-amber-100">Identity data migration</p>
+              <p className="mt-1 text-xs text-amber-100/80">
+                Secure identity numbers and uploaded documents in existing and archived records. After deploying this app and the updated Firestore rules, run this once as root. Older records stay hidden from non-admin views until migrated.
+              </p>
+              <Button
+                type="button"
+                onClick={handleMigrateSensitiveProfiles}
+                disabled={isMigratingSensitiveData}
+                className="mt-3 rounded-xl bg-amber-300 text-slate-950 hover:bg-amber-200"
+              >
+                {isMigratingSensitiveData && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {isMigratingSensitiveData ? 'Securing records…' : 'Secure existing member and trash records'}
+              </Button>
+            </div>
+          )}
           
           {isAdmin && (
             <Dialog open={isDialogOpen} onOpenChange={setIsAddingDialogOpen}>
@@ -1016,102 +1269,162 @@ export default function MembersPage() {
       <Footer />
 
       {/* Member Details Dialog */}
-      <Dialog open={!!selectedMemberDetails} onOpenChange={val => !val && setSelectedMemberDetails(null)}>
-        <DialogContent className="max-w-4xl rounded-[2.5rem] border-none shadow-2xl p-0 overflow-hidden bg-white dark:bg-slate-950 flex flex-col max-h-[90vh]">
+      <Dialog
+        open={!!selectedMemberDetails}
+        onOpenChange={val => {
+          if (!val) {
+            setSelectedMemberDetails(null)
+            setIsSensitiveInfoRevealed(false)
+          }
+        }}
+      >
+        <DialogContent className="member-profile-print max-w-5xl rounded-[2.5rem] border-none shadow-2xl p-0 overflow-hidden bg-white dark:bg-slate-950 flex flex-col max-h-[90vh]">
           {selectedMemberDetails && (
             <>
               <div className="bg-slate-900 p-8 text-white relative border-b-8 border-accent/20 shrink-0">
-                <div className="absolute right-6 top-6"><DialogClose asChild><Button variant="ghost" size="icon" className="rounded-full text-white/40 hover:text-white"><X className="w-5 h-5" /></Button></DialogClose></div>
+                <div className="member-profile-print-actions absolute right-6 top-6"><DialogClose asChild><Button variant="ghost" size="icon" className="rounded-full text-white/40 hover:text-white"><X className="w-5 h-5" /></Button></DialogClose></div>
                 <div className="flex items-center gap-6">
                   <div className="relative w-24 h-24 rounded-2xl overflow-hidden border-2 border-white/20 shadow-xl bg-slate-800">
-                    <Image 
-                      src={getMemberImage(selectedMemberDetails)} 
-                      alt={selectedMemberDetails.name} 
-                      fill 
-                      className="object-cover"
-                    />
+                    {selectedMemberPhoto ? (
+                      <Image src={selectedMemberPhoto} alt={selectedMemberDetails.name} fill className="object-cover" />
+                    ) : (
+                      <div className="flex h-full items-center justify-center p-2 text-center text-[10px] font-bold uppercase text-slate-400">
+                        Not Available
+                      </div>
+                    )}
                   </div>
                   <div className="space-y-1">
-                     <Badge className="bg-accent text-primary font-black uppercase text-[8px] tracking-widest">{selectedMemberDetails.level} Level Official</Badge>
+                     <Badge className="bg-accent text-primary font-black uppercase text-[8px] tracking-widest">{profileValue(selectedMemberDetails.operationLevel || selectedMemberDetails.level)}</Badge>
                      <DialogTitle className="text-3xl font-headline font-bold">{selectedMemberDetails.name}</DialogTitle>
                      <p className="text-emerald-400 font-bold uppercase tracking-widest text-xs flex items-center gap-2">
-                        <BadgeCheckIcon className="w-4 h-4" /> {selectedMemberDetails.designation}
+                        <BadgeCheckIcon className="w-4 h-4" /> {profileValue(selectedMemberDetails.designation)}
                      </p>
                   </div>
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-8 md:p-12 space-y-10 custom-scrollbar">
-                <div className="grid md:grid-cols-2 gap-10">
-                   <div className="space-y-6">
-                      <h4 className="text-[10px] font-black uppercase tracking-[0.25em] text-accent flex items-center gap-2 border-b pb-2"><GraduationCap className="w-4 h-4" /> Academic & Career</h4>
-                      <div className="space-y-4">
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Education Qualification</p>
-                           <p className="text-sm font-bold">{selectedMemberDetails.education || 'Not Provided'}</p>
-                        </div>
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Current Profession</p>
-                           <p className="text-sm font-bold">{selectedMemberDetails.profession || 'Not Provided'}</p>
-                        </div>
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Service Experience</p>
-                           <p className="text-xs italic leading-relaxed text-slate-600 dark:text-slate-400">"{selectedMemberDetails.experience || 'No detailed history available.'}"</p>
-                        </div>
-                      </div>
-                   </div>
+              <div className="member-profile-print-scroll flex-1 overflow-y-auto p-6 md:p-10 space-y-8 custom-scrollbar">
+                <section className="space-y-4">
+                  <h3 className="flex items-center gap-2 border-b pb-2 text-xs font-black uppercase tracking-[0.2em] text-accent">
+                    <User className="h-4 w-4" /> Contact & Personal Information
+                  </h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <ProfileField label="Full Name" value={selectedMemberDetails.name} />
+                    <ProfileField label="Email ID" value={selectedMemberDetails.email} />
+                    <ProfileField label="Phone Number" value={selectedMemberDetails.phone} />
+                    <ProfileField label="Gender" value={selectedMemberDetails.gender} />
+                    <ProfileField label="Blood Group" value={selectedMemberDetails.bloodGroup} />
+                    <ProfileField label="Profession" value={selectedMemberDetails.profession} />
+                    <ProfileField label="Education" value={selectedMemberDetails.education} />
+                    <ProfileField label="Experience" value={selectedMemberDetails.experience} />
+                  </div>
+                </section>
 
-                   <div className="space-y-6">
-                      <h4 className="text-[10px] font-black uppercase tracking-[0.25em] text-accent flex items-center gap-2 border-b pb-2"><ShieldCheck className="w-4 h-4" /> Registry Metadata</h4>
-                      <div className="grid grid-cols-2 gap-4">
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Official ID</p>
-                           <p className="text-xs font-mono font-bold">{selectedMemberDetails.memberId}</p>
+                <section className="space-y-4">
+                  <h3 className="flex items-center gap-2 border-b pb-2 text-xs font-black uppercase tracking-[0.2em] text-accent">
+                    <MapPin className="h-4 w-4" /> Residential Address
+                  </h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <ProfileField label="Full Address" value={selectedMemberDetails.address} />
+                    <ProfileField label="Post Office" value={selectedMemberDetails.postOffice} />
+                    <ProfileField label="Police Station" value={selectedMemberDetails.policeStation} />
+                    <ProfileField label="PIN Code" value={selectedMemberDetails.pinCode} />
+                    <ProfileField label="State" value={selectedMemberDetails.stateName} />
+                    <ProfileField label="District" value={selectedMemberDetails.districtName} />
+                    <ProfileField label="Sub-division" value={selectedMemberDetails.subdivisionName} />
+                    <ProfileField label="Block" value={selectedMemberDetails.blockName} />
+                  </div>
+                </section>
+
+                <section className="space-y-4">
+                  <h3 className="flex items-center gap-2 border-b pb-2 text-xs font-black uppercase tracking-[0.2em] text-accent">
+                    <ShieldCheck className="h-4 w-4" /> Membership & Commissioning
+                  </h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <ProfileField label="Membership ID" value={selectedMemberDetails.memberId} />
+                    <ProfileField label="Membership Status" value={selectedMemberDetails.status} />
+                    <ProfileField label="Operation Level" value={selectedMemberDetails.operationLevel || selectedMemberDetails.level} />
+                    <ProfileField label="Designation" value={selectedMemberDetails.designation} />
+                    <ProfileField label="Category" value={selectedMemberDetails.designationCategory} />
+                    <ProfileField label="Term Duration" value={selectedMemberDetails.membershipDuration} />
+                    <ProfileField label="Issue Date" value={selectedMemberDetails.joiningDate} />
+                    <ProfileField label="Expiry Date" value={selectedMemberDetails.expiryDate} />
+                    <ProfileField label="Personal Commissioning Date" value={profileDate(selectedMemberDetails.personalCommissioningDate || selectedMemberDetails.createdAt)} />
+                    <ProfileField label="Commissioned By" value={selectedMemberDetails.commissionedBy} />
+                    <ProfileField label="Final Commissioning Status" value={selectedMemberDetails.finalCommissioningStatus} />
+                  </div>
+                </section>
+
+                <section className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-2">
+                    <h3 className="flex items-center gap-2 text-xs font-black uppercase tracking-[0.2em] text-accent">
+                      <Hash className="h-4 w-4" /> Identity Information
+                    </h3>
+                    {isAdmin && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setIsSensitiveInfoRevealed(value => !value)}
+                        className="member-profile-print-actions h-8 rounded-lg text-[10px] font-bold"
+                      >
+                        {isSensitiveInfoRevealed ? <EyeOff className="mr-2 h-3.5 w-3.5" /> : <Eye className="mr-2 h-3.5 w-3.5" />}
+                        {isSensitiveInfoRevealed ? 'Mask Identity' : 'Reveal Identity'}
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <ProfileField label="Aadhaar Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.aadhaar) : maskedIdentity(selectedPrivateProfile?.aadhaar)} />
+                    <ProfileField label="PAN Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.pan) : maskedIdentity(selectedPrivateProfile?.pan)} />
+                    <ProfileField label="Identity Type" value={selectedPrivateProfile?.identityType} />
+                    <ProfileField label="Identity Number" value={canRevealIdentity ? profileValue(selectedPrivateProfile?.identityNumber) : maskedIdentity(selectedPrivateProfile?.identityNumber)} />
+                  </div>
+                  {!isAdmin && (
+                    <p className="text-xs text-slate-500">Full identity values are restricted to authorized registry administrators.</p>
+                  )}
+                </section>
+
+                <section className="space-y-4">
+                  <h3 className="flex items-center gap-2 border-b pb-2 text-xs font-black uppercase tracking-[0.2em] text-accent">
+                    <FileText className="h-4 w-4" /> Uploaded Documents & Member Photograph
+                  </h3>
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Uploaded Documents</p>
+                      {selectedMemberDocuments.length ? (
+                        <ul className="space-y-2">
+                          {selectedMemberDocuments.map((document, index) => (
+                            <li key={`${document.label}-${index}`} className="rounded-xl border border-slate-100 bg-white p-3 text-sm dark:border-slate-800 dark:bg-slate-950">
+                              {document.url && isAdmin ? (
+                                <a href={document.url} target="_blank" rel="noreferrer" className="font-semibold text-accent underline">
+                                  {document.label}
+                                </a>
+                              ) : document.label}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="rounded-xl border border-slate-100 bg-white p-3 text-sm dark:border-slate-800 dark:bg-slate-950">{NOT_AVAILABLE}</p>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Member Photograph</p>
+                      {selectedMemberPhoto ? (
+                        <div className="relative h-48 w-48 overflow-hidden rounded-2xl border border-slate-200">
+                          <Image src={selectedMemberPhoto} alt={selectedMemberDetails.name} fill className="object-cover" />
                         </div>
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Blood Group</p>
-                           <p className="text-xs font-bold text-red-600">{selectedMemberDetails.bloodGroup || 'N/A'}</p>
-                        </div>
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Issue Date</p>
-                           <p className="text-xs font-bold">{selectedMemberDetails.joiningDate}</p>
-                        </div>
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Expiry Date</p>
-                           <p className="text-xs font-bold text-red-500">{selectedMemberDetails.expiryDate}</p>
-                        </div>
-                      </div>
-                      <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100">
-                         <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Jurisdiction</p>
-                         <p className="text-sm font-bold uppercase">{[selectedMemberDetails.blockName, selectedMemberDetails.subdivisionName, selectedMemberDetails.districtName, selectedMemberDetails.stateName].filter(Boolean).join(', ') || 'National Council'}</p>
-                      </div>
-                   </div>
-                </div>
-                
-                <div className="grid md:grid-cols-2 gap-4 pt-6 border-t">
-                  <div className="rounded-2xl border border-slate-100 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <h4 className="mb-3 text-[10px] font-black uppercase tracking-[0.2em] text-accent">Contact Information</h4>
-                    <div className="space-y-2 text-sm">
-                      <p><span className="font-semibold text-slate-500">Phone:</span> {selectedMemberDetails.phone || 'Not Provided'}</p>
-                      <p className="break-all"><span className="font-semibold text-slate-500">Email:</span> {selectedMemberDetails.email || 'Not Provided'}</p>
-                      <p><span className="font-semibold text-slate-500">Status:</span> {selectedMemberDetails.status || 'Not Provided'}</p>
+                      ) : (
+                        <p className="rounded-xl border border-slate-100 bg-white p-3 text-sm dark:border-slate-800 dark:bg-slate-950">{NOT_AVAILABLE}</p>
+                      )}
                     </div>
                   </div>
-                  <div className="rounded-2xl border border-slate-100 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <h4 className="mb-3 text-[10px] font-black uppercase tracking-[0.2em] text-accent">Residential Address</h4>
-                    <p className="text-sm leading-relaxed">{[selectedMemberDetails.address, selectedMemberDetails.postOffice, selectedMemberDetails.policeStation, selectedMemberDetails.blockName, selectedMemberDetails.subdivisionName, selectedMemberDetails.districtName, selectedMemberDetails.stateName, selectedMemberDetails.pinCode].filter(Boolean).join(', ') || 'Not Provided'}</p>
-                  </div>
-                </div>
-
-                <div className="space-y-6 pt-6 border-t">
-                  <h4 className="text-[10px] font-black uppercase tracking-[0.25em] text-slate-400">Institutional Mandate</h4>
-                  <p className="text-xs md:text-sm text-slate-500 leading-relaxed italic">
-                    "This official is authorized by the Human Rights Affairs Trust to represent the mission of social justice and constitutional literacy within their assigned jurisdiction. Any institutional communication issued by this node is verified by the central registry."
-                  </p>
-                </div>
+                </section>
               </div>
 
-              <div className="p-8 border-t bg-slate-50 dark:bg-slate-900 shrink-0 space-y-3">
+              <div className="member-profile-print-actions shrink-0 space-y-3 border-t bg-slate-50 p-6 dark:bg-slate-900">
+                 <Button type="button" variant="outline" onClick={() => window.print()} className="h-11 w-full rounded-xl font-bold uppercase tracking-widest text-xs">
+                   <Printer className="mr-2 h-4 w-4" /> Print Profile
+                 </Button>
                  {isAdmin && (
                    <div className="grid grid-cols-2 gap-3">
                      <Button
@@ -1120,7 +1433,7 @@ export default function MembersPage() {
                        onClick={() => openEdit(selectedMemberDetails)}
                        className="h-12 rounded-xl border-2 font-bold uppercase tracking-widest text-xs"
                      >
-                       <Pencil className="w-4 h-4 mr-2" /> Edit Member
+                       <Pencil className="w-4 h-4 mr-2" /> Edit Profile
                      </Button>
                      <Button
                        type="button"
@@ -1139,12 +1452,29 @@ export default function MembersPage() {
                      </Button>
                    </div>
                  )}
-                 <Button onClick={() => setSelectedMemberDetails(null)} className="w-full h-12 rounded-xl bg-primary text-white font-bold">Dismiss Profile View</Button>
+                 <Button onClick={() => setSelectedMemberDetails(null)} className="w-full h-12 rounded-xl bg-primary text-white font-bold">Close Profile</Button>
               </div>
             </>
           )}
         </DialogContent>
       </Dialog>
+      <style jsx global>{`
+        @media print {
+          body * { visibility: hidden !important; }
+          .member-profile-print, .member-profile-print * { visibility: visible !important; }
+          .member-profile-print {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+            max-height: none !important;
+            overflow: visible !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+          }
+          .member-profile-print-scroll { overflow: visible !important; }
+          .member-profile-print-actions { display: none !important; }
+        }
+      `}</style>
 
       {isAdmin && (
         <>

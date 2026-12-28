@@ -4,7 +4,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useUser, useCollection, useFirestore, useMemoFirebase } from '@/firebase'
-import { collection, query, orderBy } from 'firebase/firestore'
+import { collection, query, orderBy, where } from 'firebase/firestore'
 import { Footer } from '@/components/footer'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -43,7 +43,11 @@ export default function MembershipRenewalsPage() {
 
   const profilesQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
+    return query(
+      collection(db, 'memberProfiles'),
+      where('sensitiveDataMigrated', '==', true),
+      orderBy('name', 'asc')
+    );
   }, [db, user]);
 
   const { data: profiles, loading: dataLoading } = useCollection(profilesQuery);

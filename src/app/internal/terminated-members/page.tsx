@@ -4,7 +4,7 @@
 import React, { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useUser, useCollection, useFirestore, useMemoFirebase, useDoc } from '@/firebase'
-import { collection, query, orderBy, addDoc, deleteDoc, doc, updateDoc, serverTimestamp } from 'firebase/firestore'
+import { collection, query, orderBy, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where } from 'firebase/firestore'
 import { Footer } from '@/components/footer'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -108,7 +108,11 @@ export default function InternalTerminatedMembers() {
 
   const memberProfilesQuery = useMemoFirebase(() => {
     if (!db || !user || !hasAccess) return null
-    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'))
+    return query(
+      collection(db, 'memberProfiles'),
+      where('sensitiveDataMigrated', '==', true),
+      orderBy('name', 'asc')
+    )
   }, [db, user, hasAccess])
 
   const { data: memberProfiles } = useCollection(memberProfilesQuery)

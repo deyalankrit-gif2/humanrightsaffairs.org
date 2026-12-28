@@ -40,7 +40,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useCollection, useFirestore, useMemoFirebase, useUser, useDoc } from '@/firebase'
-import { collection, query, orderBy, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where } from 'firebase/firestore'
+import { collection, query, orderBy, addDoc, deleteDoc, doc, updateDoc, serverTimestamp, where, writeBatch } from 'firebase/firestore'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,6 +82,7 @@ const getDistrictLocation = (stateName?: string, districtName?: string) =>
     ? WEST_BENGAL_DISTRICTS[districtName]
     : undefined
 import { cn } from '@/lib/utils'
+import { splitMemberPrivateFields } from '@/lib/member-profile-privacy'
 import Link from 'next/link'
 
 type Member = {
@@ -250,7 +251,11 @@ export default function MembersPage() {
 
   const membersQuery = useMemoFirebase(() => {
     if (!db) return null;
-    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
+    return query(
+      collection(db, 'memberProfiles'),
+      where('sensitiveDataMigrated', '==', true),
+      orderBy('name', 'asc')
+    );
   }, [db]);
 
   const { data: firestoreMembers, loading: membersLoading } = useCollection(membersQuery);
@@ -345,12 +350,22 @@ export default function MembersPage() {
       const { honorific, ...data } = newMember;
       const finalName = honorific ? `${honorific} ${data.name}` : data.name;
 
-      await addDoc(collection(db, 'memberProfiles'), {
+      const { publicProfile, privateProfile } = splitMemberPrivateFields({
         ...data,
         name: finalName,
         createdAt: serverTimestamp(),
-        isDemi: false
+        isDemi: false,
+        sensitiveDataMigrated: true
       })
+      const memberRef = doc(collection(db, 'memberProfiles'))
+      const batch = writeBatch(db)
+      batch.set(memberRef, publicProfile)
+      batch.set(doc(db, 'memberPrivateProfiles', memberRef.id), {
+        ...privateProfile,
+        ...(typeof data.email === 'string' ? { email: data.email.trim().toLowerCase() } : {}),
+        updatedAt: serverTimestamp()
+      })
+      await batch.commit()
       toast({ title: "Success", description: "New member record established." })
       setIsAdding(false)
       setIsAddingDialogOpen(false)

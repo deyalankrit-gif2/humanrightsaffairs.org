@@ -41,7 +41,25 @@ service cloud.firestore {
     match /events/{id} { allow read: if true; }
     match /gallery/{id} { allow read: if true; }
     match /leadership/{id} { allow read: if true; }
-    match /memberProfiles/{id} { allow read: if true; }
+    match /memberProfiles/{id} {
+      allow read: if isRoot() || resource.data.get('sensitiveDataMigrated', false) == true;
+      allow create, update: if hasPermission('members') &&
+        request.resource.data.get('sensitiveDataMigrated', false) == true &&
+        !request.resource.data.keys().hasAny([
+          'aadhaar',
+          'pan',
+          'identityType',
+          'identityNumber',
+          'uploadedDocuments',
+          'documents'
+        ]);
+      allow delete: if hasPermission('members');
+    }
+    match /memberPrivateProfiles/{id} {
+      allow read: if isRoot() ||
+        (isAuthenticated() && getEmail() == resource.data.get('email', '').lower());
+      allow create, update, delete: if hasPermission('members');
+    }
     match /terminatedMembers/{id} { allow read: if true; }
     match /donor_tiers/{id} { allow read: if true; }
     match /meetings/{id} { allow read: if true; }
@@ -56,7 +74,6 @@ service cloud.firestore {
     match /events/{id} { allow write: if hasPermission('events'); }
     match /gallery/{id} { allow write: if hasPermission('gallery'); }
     match /leadership/{id} { allow write: if hasPermission('members'); }
-    match /memberProfiles/{id} { allow write, delete: if hasPermission('members'); }
     match /terminatedMembers/{id} { allow write: if hasPermission('terminated'); }
     match /donor_tiers/{id} { allow write: if hasPermission('terminated'); }
     match /meetings/{id} { allow write: if hasPermission('meetings'); }
@@ -90,9 +107,28 @@ service cloud.firestore {
     
     // 7. RECYCLE BIN & AUDIT
     match /trash/{id} {
-      allow read: if isStaff();
-      allow create: if isStaff();
-      allow update: if isStaff();
+      allow read: if isRoot() ||
+        (isStaff() && resource.data.get('sensitiveDataMigrated', false) == true);
+      allow create: if isStaff() &&
+        request.resource.data.get('sensitiveDataMigrated', false) == true &&
+        !request.resource.data.keys().hasAny([
+          'aadhaar',
+          'pan',
+          'identityType',
+          'identityNumber',
+          'uploadedDocuments',
+          'documents'
+        ]);
+      allow update: if isStaff() &&
+        request.resource.data.get('sensitiveDataMigrated', false) == true &&
+        !request.resource.data.keys().hasAny([
+          'aadhaar',
+          'pan',
+          'identityType',
+          'identityNumber',
+          'uploadedDocuments',
+          'documents'
+        ]);
       allow delete: if isRoot();
     }
 

@@ -212,7 +212,12 @@ export default function LeadershipPage() {
 
   const membersQuery = useMemoFirebase(() => {
     if (!db || !isAdmin) return null;
-    return query(collection(db, 'memberProfiles'), where('isDemi', '==', false), orderBy('name', 'asc'));
+    return query(
+      collection(db, 'memberProfiles'),
+      where('sensitiveDataMigrated', '==', true),
+      where('isDemi', '==', false),
+      orderBy('name', 'asc')
+    );
   }, [db, isAdmin]);
 
   const { data: firestoreLeaders, loading: dataLoading } = useCollection(firestoreLeadersQuery);

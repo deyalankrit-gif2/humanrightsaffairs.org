@@ -4,7 +4,7 @@
 import React, { useMemo, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useUser, useCollection, useFirestore, useMemoFirebase } from '@/firebase'
-import { collection, query, orderBy } from 'firebase/firestore'
+import { collection, query, orderBy, where } from 'firebase/firestore'
 import { Footer } from '@/components/footer'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { 
@@ -51,7 +51,11 @@ export default function MemberAnalyticsPage() {
 
   const profilesQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    return query(collection(db, 'memberProfiles'), orderBy('createdAt', 'desc'));
+    return query(
+      collection(db, 'memberProfiles'),
+      where('sensitiveDataMigrated', '==', true),
+      orderBy('createdAt', 'desc')
+    );
   }, [db, user]);
 
   const { data: firestoreMembers, loading: dataLoading } = useCollection(profilesQuery);

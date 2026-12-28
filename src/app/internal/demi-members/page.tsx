@@ -219,7 +219,8 @@ export default function DemiMembersTerminal() {
           joiningDate: 'Jan 2025',
           expiryDate: 'Jan 2026',
           membershipDuration: '1 Year',
-          createdAt: serverTimestamp()
+          createdAt: serverTimestamp(),
+          sensitiveDataMigrated: true
         })
       }
 

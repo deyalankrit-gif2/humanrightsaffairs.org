@@ -4,7 +4,7 @@
 import React, { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { useUser, useFirestore, useCollection, useMemoFirebase } from '@/firebase'
-import { collection, query, orderBy, addDoc, serverTimestamp, doc, updateDoc, increment } from 'firebase/firestore'
+import { collection, query, orderBy, addDoc, serverTimestamp, doc, updateDoc, increment, where } from 'firebase/firestore'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -39,7 +39,11 @@ export default function PayrollSuite() {
 
   const membersQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
+    return query(
+      collection(db, 'memberProfiles'),
+      where('sensitiveDataMigrated', '==', true),
+      orderBy('name', 'asc')
+    );
   }, [db, user]);
   const { data: firestoreMembers, loading: membersLoading } = useCollection(membersQuery);
 

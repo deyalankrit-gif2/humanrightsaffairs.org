@@ -90,11 +90,20 @@ export default function UserAccountDashboard() {
   // Data Fetching: Find member profile linked to current user email
   const memberQuery = useMemoFirebase(() => {
     if (!db || !user?.email) return null;
-    return query(collection(db, 'memberProfiles'), where('email', '==', user.email.toLowerCase()));
+    return query(
+      collection(db, 'memberProfiles'),
+      where('sensitiveDataMigrated', '==', true),
+      where('email', '==', user.email.toLowerCase())
+    );
   }, [db, user?.email]);
 
   const { data: memberProfiles, loading: profileLoading } = useCollection(memberQuery);
   const profile = memberProfiles?.[0];
+  const privateProfileRef = useMemoFirebase(() => {
+    if (!db || !profile?.id) return null;
+    return doc(db, 'memberPrivateProfiles', profile.id);
+  }, [db, profile?.id]);
+  const { data: privateProfile } = useDoc(privateProfileRef);
 
   // Data Fetching: Donation History
   const donationQuery = useMemoFirebase(() => {
@@ -115,7 +124,9 @@ export default function UserAccountDashboard() {
     
     let completion = 0;
     const fields = ['name', 'phone', 'address', 'imageId', 'bloodGroup', 'aadhaar', 'profession', 'education'];
-    fields.forEach(f => { if (profile[f]) completion += (100 / fields.length); });
+    fields.forEach(f => {
+      if (f === 'aadhaar' ? privateProfile?.aadhaar : profile[f]) completion += (100 / fields.length);
+    });
 
     const totalDonated = (donations || []).reduce((acc, curr: any) => acc + Number(curr.amount || 0), 0);
     
@@ -128,7 +139,7 @@ export default function UserAccountDashboard() {
     }
 
     return { completion: Math.round(completion), daysActive, totalDonated };
-  }, [profile, donations, mounted]);
+  }, [profile, privateProfile, donations, mounted]);
 
   const isMemberRole = userAccount?.role === 'member';
   const hasIntelligenceAccess = userAccount?.permissions?.memberAnalytics || userAccount?.permissions?.analytics;
