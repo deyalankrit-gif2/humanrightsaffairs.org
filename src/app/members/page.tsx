@@ -837,6 +837,14 @@ export default function MembersPage() {
             <div className="text-center py-20"><Loader2 className="w-10 h-10 animate-spin text-accent mx-auto" /></div>
           ) : (
             <>
+              {filteredMembers.length === 0 && (
+                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                  <h2 className="font-headline text-xl font-bold text-primary dark:text-white">Member registry is being updated</h2>
+                  <p className="mt-2 text-sm text-slate-500">
+                    Member cards will return after the registry administrator completes the data-protection migration.
+                  </p>
+                </div>
+              )}
               {centralMembers.length > 0 && (
                 <div>
                   <SectionHeading title="Central Committee" icon={ShieldCheck} color="text-red-600 border-red-100" />
@@ -919,33 +927,11 @@ export default function MembersPage() {
               <div className="flex-1 overflow-y-auto p-8 md:p-12 space-y-10 custom-scrollbar">
                 <div className="grid md:grid-cols-2 gap-10">
                    <div className="space-y-6">
-                      <h4 className="text-[10px] font-black uppercase tracking-[0.25em] text-accent flex items-center gap-2 border-b pb-2"><GraduationCap className="w-4 h-4" /> Academic & Career</h4>
-                      <div className="space-y-4">
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Education Qualification</p>
-                           <p className="text-sm font-bold">{selectedMemberDetails.education || 'Not Provided'}</p>
-                        </div>
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Current Profession</p>
-                           <p className="text-sm font-bold">{selectedMemberDetails.profession || 'Not Provided'}</p>
-                        </div>
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Service Experience</p>
-                           <p className="text-xs italic leading-relaxed text-slate-600 dark:text-slate-400">"{selectedMemberDetails.experience || 'No detailed history available.'}"</p>
-                        </div>
-                      </div>
-                   </div>
-
-                   <div className="space-y-6">
                       <h4 className="text-[10px] font-black uppercase tracking-[0.25em] text-accent flex items-center gap-2 border-b pb-2"><ShieldCheck className="w-4 h-4" /> Registry Metadata</h4>
                       <div className="grid grid-cols-2 gap-4">
                         <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100">
                            <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Official ID</p>
                            <p className="text-xs font-mono font-bold">{selectedMemberDetails.memberId}</p>
-                        </div>
-                        <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100">
-                           <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Blood Group</p>
-                           <p className="text-xs font-bold text-red-600">{selectedMemberDetails.bloodGroup || 'N/A'}</p>
                         </div>
                         <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100">
                            <p className="text-[8px] font-black text-slate-400 uppercase mb-1">Issue Date</p>

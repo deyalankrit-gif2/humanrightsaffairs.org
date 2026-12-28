@@ -69,10 +69,7 @@ export default function RecycleBinPage() {
 
   const trashQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    const trash = collection(db, 'trash');
-    return isRootAdmin
-      ? query(trash, orderBy('trashMetadata.deletedAt', 'desc'))
-      : query(trash, where('sensitiveDataMigrated', '==', true), orderBy('trashMetadata.deletedAt', 'desc'));
+    return query(collection(db, 'trash'), orderBy('trashMetadata.deletedAt', 'desc'));
   }, [db, user, isRootAdmin]);
 
   const { data: trashItems, loading: dataLoading } = useCollection(trashQuery);

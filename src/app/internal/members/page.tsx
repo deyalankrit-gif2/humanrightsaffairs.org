@@ -346,12 +346,9 @@ export default function MembersPage() {
   const isDemiVisible = visibilitySettings?.enabled !== false;
 
   const membersQuery = useMemoFirebase(() => {
-    if (!db) return null;
-    const profiles = collection(db, 'memberProfiles')
-    return isAdmin
-      ? query(profiles, orderBy('name', 'asc'))
-      : query(profiles, where('sensitiveDataMigrated', '==', true), orderBy('name', 'asc'))
-  }, [db, isAdmin]);
+    if (!db || !user) return null;
+    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
+  }, [db, user]);
 
   const { data: firestoreMembers, loading: membersLoading } = useCollection(membersQuery);
 

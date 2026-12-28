@@ -214,7 +214,6 @@ export default function LeadershipPage() {
     if (!db || !isAdmin) return null;
     return query(
       collection(db, 'memberProfiles'),
-      where('sensitiveDataMigrated', '==', true),
       where('isDemi', '==', false),
       orderBy('name', 'asc')
     );

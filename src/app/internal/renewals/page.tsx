@@ -43,11 +43,7 @@ export default function MembershipRenewalsPage() {
 
   const profilesQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    return query(
-      collection(db, 'memberProfiles'),
-      where('sensitiveDataMigrated', '==', true),
-      orderBy('name', 'asc')
-    );
+    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
   }, [db, user]);
 
   const { data: profiles, loading: dataLoading } = useCollection(profilesQuery);

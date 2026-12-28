@@ -39,11 +39,7 @@ export default function PayrollSuite() {
 
   const membersQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    return query(
-      collection(db, 'memberProfiles'),
-      where('sensitiveDataMigrated', '==', true),
-      orderBy('name', 'asc')
-    );
+    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'));
   }, [db, user]);
   const { data: firestoreMembers, loading: membersLoading } = useCollection(membersQuery);
 

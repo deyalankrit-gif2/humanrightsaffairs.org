@@ -108,11 +108,7 @@ export default function InternalTerminatedMembers() {
 
   const memberProfilesQuery = useMemoFirebase(() => {
     if (!db || !user || !hasAccess) return null
-    return query(
-      collection(db, 'memberProfiles'),
-      where('sensitiveDataMigrated', '==', true),
-      orderBy('name', 'asc')
-    )
+    return query(collection(db, 'memberProfiles'), orderBy('name', 'asc'))
   }, [db, user, hasAccess])
 
   const { data: memberProfiles } = useCollection(memberProfilesQuery)

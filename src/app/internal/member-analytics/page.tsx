@@ -51,11 +51,7 @@ export default function MemberAnalyticsPage() {
 
   const profilesQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
-    return query(
-      collection(db, 'memberProfiles'),
-      where('sensitiveDataMigrated', '==', true),
-      orderBy('createdAt', 'desc')
-    );
+    return query(collection(db, 'memberProfiles'), orderBy('createdAt', 'desc'));
   }, [db, user]);
 
   const { data: firestoreMembers, loading: dataLoading } = useCollection(profilesQuery);
