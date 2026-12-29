@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Loader2, Printer, RotateCcw, Save, Search, Trash2, Upload, UserRound, X } from 'lucide-react'
+import { Loader2, Printer, Redo2, RotateCcw, Save, Search, Trash2, Undo2, Upload, UserRound, X } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import QRCode from 'qrcode'
 import styles from './identity-card.module.css'
@@ -22,9 +22,14 @@ type FieldId =
   | 'photo' | 'memberId' | 'name' | 'parentName' | 'designation' | 'department'
   | 'dateOfBirth' | 'bloodGroup' | 'phone' | 'email' | 'address' | 'joiningDate'
   | 'category' | 'validity' | 'branch' | 'signature'
+type ElementId = FieldId | 'logo' | 'brandName' | 'registration' | 'website' | 'brandStripe' | 'qr' | 'declaration' | 'chairmanSignature' | 'seal' | 'authorization'
 type Member = Record<string, unknown> & { id: string; memberId?: string; name?: string; imageId?: string }
 type Position = { x: number; y: number }
 type SideStyle = { background: string; border: string; text: string; font: string; fontSize: number; spacing: number; borderWidth: number; alignment: Alignment }
+type GridSettings = { visible: boolean; spacingCm: number; snap: boolean }
+type ElementSettings = { width?: number; height?: number; rotation?: number; layer?: number; visible?: boolean; locked?: boolean }
+type DuplicateElement = { id: string; source: ElementId; position: Position; width: number; height: number; rotation: number; layer: number; visible: boolean; locked: boolean }
+type ResizeState = { element: ElementId; duplicateId?: string; corner: 'nw' | 'ne' | 'sw' | 'se'; pointerX: number; pointerY: number; x: number; y: number; width: number; height: number }
 type MemberNameStyle = {
   fontFamily: string
   fontSize: number
@@ -41,7 +46,10 @@ type MemberNameOverride = { style: MemberNameStyle; position: Position }
 type MemberNameOverrides = Record<string, Partial<Record<Side, MemberNameOverride>>>
 type Design = {
   fields: Record<Side, FieldId[]>
-  positions: Record<Side, Partial<Record<FieldId | 'logo' | 'brandName' | 'qr' | 'declaration' | 'chairmanSignature' | 'seal', Position>>>
+  positions: Record<Side, Partial<Record<ElementId, Position>>>
+  elementSettings: Record<Side, Partial<Record<ElementId, ElementSettings>>>
+  duplicates: Record<Side, DuplicateElement[]>
+  grid: Record<Side, GridSettings>
   styles: Record<Side, SideStyle>
   memberNameStyles: Record<Side, MemberNameStyle>
   logoSize: number
@@ -50,6 +58,9 @@ type Design = {
   qrEnabled: boolean
   qrSide: Side
   qrSize: number
+  qrMode: 'automatic' | 'uploaded'
+  uploadedQrData: string
+  uploadedQrVerified: boolean
   declarationEnabled: boolean
   declarationText: string
   declarationFontSize: number
@@ -80,6 +91,11 @@ const FIELD_OPTIONS: { id: FieldId; label: string; keys: string[] }[] = [
   { id: 'validity', label: 'Membership Validity', keys: ['expiryDate', 'validity'] },
   { id: 'branch', label: 'Branch / District', keys: ['districtName', 'branch', 'stateName', 'level'] },
   { id: 'signature', label: 'Signature', keys: ['signature', 'signatureUrl'] },
+]
+const ELEMENT_IDS: ElementId[] = [
+  ...FIELD_OPTIONS.map(field => field.id),
+  'logo', 'brandName', 'registration', 'website', 'brandStripe', 'qr',
+  'declaration', 'chairmanSignature', 'seal', 'authorization',
 ]
 
 const DEFAULT_DECLARATION = `DECLARATION
@@ -123,20 +139,34 @@ const DEFAULT_DESIGN: Design = {
     back: ['address', 'phone', 'joiningDate', 'validity'],
   },
   positions: {
-    front: { logo: { x: 2, y: 3 }, brandName: { x: 19, y: 4 }, qr: { x: 77, y: 59 }, name: { x: 32, y: 42 } },
+    front: {
+      logo: { x: 2, y: 3 }, brandName: { x: 19, y: 4 }, registration: { x: 19, y: 12 },
+      website: { x: 67, y: 96 }, brandStripe: { x: 0, y: 0 }, qr: { x: 77, y: 59 },
+      name: { x: 32, y: 42 },
+    },
     back: {
       logo: { x: 2, y: 3 },
       brandName: { x: 19, y: 4 },
+      registration: { x: 19, y: 12 },
+      website: { x: 67, y: 96 },
+      brandStripe: { x: 0, y: 0 },
       qr: { x: 77, y: 59 },
       name: { x: 4, y: 17 },
       declaration: { x: 4, y: 23 },
       chairmanSignature: { x: 4, y: 79 },
       seal: { x: 40, y: 75 },
+      authorization: { x: 57, y: 82 },
       address: { x: 4, y: 63 },
       phone: { x: 4, y: 69 },
       joiningDate: { x: 35, y: 69 },
       validity: { x: 66, y: 69 },
     },
+  },
+  elementSettings: { front: {}, back: {} },
+  duplicates: { front: [], back: [] },
+  grid: {
+    front: { visible: false, spacingCm: 0.2, snap: false },
+    back: { visible: false, spacingCm: 0.2, snap: false },
   },
   styles: {
     front: { background: '#ffffff', border: '#c91010', text: '#10213b', font: 'Arial', fontSize: 10, spacing: 1, borderWidth: 1, alignment: 'left' },
@@ -149,6 +179,9 @@ const DEFAULT_DESIGN: Design = {
   qrEnabled: true,
   qrSide: 'front',
   qrSize: 20,
+  qrMode: 'automatic',
+  uploadedQrData: '',
+  uploadedQrVerified: false,
   declarationEnabled: true,
   declarationText: DEFAULT_DECLARATION,
   declarationFontSize: 5.5,
@@ -357,9 +390,75 @@ function normalizedDesign(value: unknown): Design {
       ),
     }
   }
+  const validElementSettings = (side: Side): Partial<Record<ElementId, ElementSettings>> => {
+    const raw = candidate.elementSettings?.[side]
+    if (!isRecord(raw)) return {}
+    const result: Partial<Record<ElementId, ElementSettings>> = {}
+    for (const element of ELEMENT_IDS) {
+      const settings = raw[element]
+      if (!isRecord(settings)) continue
+      const numeric = (key: 'width' | 'height' | 'rotation' | 'layer', min: number, max: number) => {
+        const value = settings[key]
+        return typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : undefined
+      }
+      result[element] = {
+        width: numeric('width', 0, 100),
+        height: numeric('height', 0, 100),
+        rotation: numeric('rotation', -180, 180),
+        layer: numeric('layer', -10, 20),
+        visible: typeof settings.visible === 'boolean' ? settings.visible : true,
+        locked: settings.locked === true,
+      }
+    }
+    return result
+  }
+  const validGrid = (side: Side): GridSettings => {
+    const grid = candidate.grid?.[side]
+    return {
+      visible: isRecord(grid) ? grid.visible === true : DEFAULT_DESIGN.grid[side].visible,
+      spacingCm: isRecord(grid) && typeof grid.spacingCm === 'number' && Number.isFinite(grid.spacingCm)
+        ? Math.min(1, Math.max(0.1, grid.spacingCm))
+        : DEFAULT_DESIGN.grid[side].spacingCm,
+      snap: isRecord(grid) ? grid.snap === true : DEFAULT_DESIGN.grid[side].snap,
+    }
+  }
+  const validDuplicates = (side: Side): DuplicateElement[] => {
+    const duplicates = candidate.duplicates?.[side]
+    if (!Array.isArray(duplicates)) return []
+    return duplicates.filter((item): item is DuplicateElement =>
+      isRecord(item) &&
+      typeof item.id === 'string' &&
+      ELEMENT_IDS.includes(item.source as ElementId) &&
+      isPosition(item.position) &&
+      typeof item.width === 'number' && Number.isFinite(item.width) &&
+      typeof item.height === 'number' && Number.isFinite(item.height) &&
+      typeof item.rotation === 'number' && Number.isFinite(item.rotation) &&
+      typeof item.layer === 'number' && Number.isFinite(item.layer),
+    ).map(item => ({
+      ...item,
+      width: Math.min(100, Math.max(3, item.width)),
+      height: Math.min(100, Math.max(3, item.height)),
+      rotation: Math.min(180, Math.max(-180, item.rotation)),
+      layer: Math.min(20, Math.max(-10, item.layer)),
+      visible: item.visible !== false,
+      locked: item.locked === true,
+      position: {
+        x: Math.min(97, Math.max(0, item.position.x)),
+        y: Math.min(97, Math.max(0, item.position.y)),
+      },
+    }))
+  }
+  const uploadedQrData = typeof candidate.uploadedQrData === 'string' &&
+    candidate.uploadedQrData.length <= 800000 &&
+    /^data:image\/(?:png|jpeg|webp);base64,/i.test(candidate.uploadedQrData)
+    ? candidate.uploadedQrData
+    : ''
   return {
     fields: { front: validFields('front'), back: validFields('back') },
     positions: { front: validPositions('front'), back: validPositions('back') },
+    elementSettings: { front: validElementSettings('front'), back: validElementSettings('back') },
+    duplicates: { front: validDuplicates('front'), back: validDuplicates('back') },
+    grid: { front: validGrid('front'), back: validGrid('back') },
     styles: { front: validStyle('front'), back: validStyle('back') },
     memberNameStyles,
     logoSize: Number.isFinite(candidate.logoSize) ? Math.min(22, Math.max(7, candidate.logoSize!)) : DEFAULT_DESIGN.logoSize,
@@ -368,6 +467,9 @@ function normalizedDesign(value: unknown): Design {
     qrEnabled: candidate.qrEnabled !== false,
     qrSide: candidate.qrSide === 'back' ? 'back' : 'front',
     qrSize: Number.isFinite(candidate.qrSize) ? Math.min(30, Math.max(16, candidate.qrSize!)) : DEFAULT_DESIGN.qrSize,
+    qrMode: candidate.qrMode === 'uploaded' && uploadedQrData ? 'uploaded' : 'automatic',
+    uploadedQrData,
+    uploadedQrVerified: false,
     declarationEnabled: candidate.declarationEnabled !== false,
     declarationText: typeof candidate.declarationText === 'string' ? candidate.declarationText.slice(0, 500) : DEFAULT_DECLARATION,
     declarationFontSize: Number.isFinite(candidate.declarationFontSize) ? Math.min(7, Math.max(5, candidate.declarationFontSize!)) : DEFAULT_DESIGN.declarationFontSize,
@@ -445,6 +547,31 @@ async function encodeBrandAsset(file: File): Promise<{ imageData: string; conten
   }
 }
 
+async function validateMembershipQrImage(image: HTMLImageElement): Promise<boolean> {
+  type DetectedValue = { rawValue: string }
+  type Detector = { detect(source: CanvasImageSource): Promise<DetectedValue[]> }
+  type DetectorConstructor = new (options: { formats: string[] }) => Detector
+  const detectorConstructor = (window as Window & { BarcodeDetector?: DetectorConstructor }).BarcodeDetector
+  if (!detectorConstructor) return false
+  try {
+    const detector = new detectorConstructor({ formats: ['qr_code'] })
+    const detected = await detector.detect(image)
+    return detected.some(({ rawValue }) => {
+      try {
+        const url = new URL(rawValue)
+        return url.protocol === 'https:' &&
+          ['humanrightsaffairs.org', 'www.humanrightsaffairs.org'].includes(url.hostname.toLowerCase()) &&
+          /^\/verify-membership\/[a-f0-9]{64}\/?$/i.test(url.pathname)
+      } catch {
+        return false
+      }
+    })
+  } catch (error) {
+    console.warn('Uploaded QR code could not be decoded for verification.', error)
+    return false
+  }
+}
+
 function defaultPosition(side: Side, field: FieldId, index: number): Position {
   if (field === 'photo' || field === 'signature') return { x: field === 'photo' ? 5 : 73, y: field === 'photo' ? 32 : 78 }
   if (side === 'front') {
@@ -474,7 +601,13 @@ export default function CreateIdentityCardPage() {
   const [templateName, setTemplateName] = useState('')
   const [activeTemplate, setActiveTemplate] = useState('')
   const [draggedField, setDraggedField] = useState<FieldId | null>(null)
-  const [movingElement, setMovingElement] = useState<FieldId | 'logo' | 'brandName' | 'qr' | 'declaration' | 'chairmanSignature' | 'seal' | null>(null)
+  const [movingElement, setMovingElement] = useState<ElementId | null>(null)
+  const [selectedElement, setSelectedElement] = useState<ElementId | null>(null)
+  const [selectedDuplicateId, setSelectedDuplicateId] = useState<string | null>(null)
+  const [movingDuplicateId, setMovingDuplicateId] = useState<string | null>(null)
+  const [resizeState, setResizeState] = useState<ResizeState | null>(null)
+  const [alignmentGuides, setAlignmentGuides] = useState<{ x: number | null; y: number | null }>({ x: null, y: null })
+  const [qrUploading, setQrUploading] = useState(false)
   const [cardPhotos, setCardPhotos] = useState<Record<string, string>>({})
   const [photoSourceByMember, setPhotoSourceByMember] = useState<Record<string, CardPhotoSource>>({})
   const [photosLoading, setPhotosLoading] = useState(false)
@@ -489,14 +622,25 @@ export default function CreateIdentityCardPage() {
   const [qrImages, setQrImages] = useState<Record<string, string>>({})
   const [qrPreparing, setQrPreparing] = useState(false)
   const [brandAssetUploading, setBrandAssetUploading] = useState<BrandAssetKey | null>(null)
+  const [historyVersion, setHistoryVersion] = useState(0)
+  const designRef = useRef<Design>(DEFAULT_DESIGN)
   const photoInputRef = useRef<HTMLInputElement>(null)
+  const qrInputRef = useRef<HTMLInputElement>(null)
   const signatureInputRef = useRef<HTMLInputElement>(null)
   const sealInputRef = useRef<HTMLInputElement>(null)
   const tokenPromisesRef = useRef(new Map<string, Promise<string>>())
+  const undoStackRef = useRef<Design[]>([])
+  const redoStackRef = useRef<Design[]>([])
+  const historyGroupRef = useRef(false)
+  const pointerOffsetRef = useRef({ x: 0, y: 0 })
   const cardRef = useRef<HTMLDivElement>(null)
   const pageRef = useRef<HTMLElement>(null)
   const email = user?.email?.trim().toLowerCase()
   const isRoot = email === ROOT_ADMIN_EMAIL
+
+  useEffect(() => {
+    designRef.current = design
+  }, [design])
 
   const userDocRef = useMemoFirebase(() => {
     if (!db || !email) return null
@@ -570,6 +714,25 @@ export default function CreateIdentityCardPage() {
       toast({ variant: 'destructive', title: 'Member-specific name styling could not be saved' })
     }
   }, [memberNameOverrides, memberNameOverridesReady, toast])
+
+  useEffect(() => {
+    if (!design.uploadedQrData) return
+    let cancelled = false
+    const image = new Image()
+    image.onload = () => {
+      void validateMembershipQrImage(image).then(verified => {
+        if (cancelled) return
+        setDesign(current => current.uploadedQrData === design.uploadedQrData
+          ? { ...current, uploadedQrVerified: verified }
+          : current)
+      })
+    }
+    image.onerror = () => {
+      if (!cancelled) toast({ variant: 'destructive', title: 'Saved QR image could not be verified' })
+    }
+    image.src = design.uploadedQrData
+    return () => { cancelled = true }
+  }, [design.uploadedQrData, toast])
 
   useEffect(() => {
     if (membersError) toast({ variant: 'destructive', title: 'Unable to load Members Registry', description: 'Check your member access or Firestore permissions.' })
@@ -688,7 +851,7 @@ export default function CreateIdentityCardPage() {
 
   useEffect(() => {
     let cancelled = false
-    if (!design.qrEnabled || selectedMembers.length === 0) return
+    if (!design.qrEnabled || design.qrMode !== 'automatic' || selectedMembers.length === 0) return
     const createCodes = async () => {
       for (const member of selectedMembers) {
         try {
@@ -707,11 +870,52 @@ export default function CreateIdentityCardPage() {
     }
     void createCodes()
     return () => { cancelled = true }
-  }, [design.qrEnabled, ensureMemberToken, selectedMembers, toast])
+  }, [design.qrEnabled, design.qrMode, ensureMemberToken, selectedMembers, toast])
 
   const updateDesign = useCallback((updater: (current: Design) => Design) => {
-    setDesign(current => updater(current))
+    const current = designRef.current
+    const next = updater(current)
+    if (next === current) return
+    if (!historyGroupRef.current) {
+      undoStackRef.current = [...undoStackRef.current.slice(-49), current]
+      redoStackRef.current = []
+      setHistoryVersion(version => version + 1)
+    }
+    designRef.current = next
+    setDesign(next)
   }, [])
+
+  const beginHistoryGroup = () => {
+    if (historyGroupRef.current) return
+    undoStackRef.current = [...undoStackRef.current.slice(-49), designRef.current]
+    redoStackRef.current = []
+    historyGroupRef.current = true
+    setHistoryVersion(version => version + 1)
+  }
+
+  const finishHistoryGroup = () => {
+    if (!historyGroupRef.current) return
+    historyGroupRef.current = false
+    setHistoryVersion(version => version + 1)
+  }
+
+  const undoDesign = () => {
+    const previous = undoStackRef.current.pop()
+    if (!previous) return
+    redoStackRef.current.push(designRef.current)
+    designRef.current = previous
+    setDesign(previous)
+    setHistoryVersion(version => version + 1)
+  }
+
+  const redoDesign = () => {
+    const next = redoStackRef.current.pop()
+    if (!next) return
+    undoStackRef.current.push(designRef.current)
+    designRef.current = next
+    setDesign(next)
+    setHistoryVersion(version => version + 1)
+  }
 
   const toggleField = (field: FieldId, checked: boolean) => {
     updateDesign(current => ({
@@ -848,47 +1052,304 @@ export default function CreateIdentityCardPage() {
     }))
   }
 
-  const updatePosition = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!movingElement || !cardRef.current) return
-    const rect = cardRef.current.getBoundingClientRect()
-    const maxX = movingElement === 'logo' ? 100 - design.logoSize - 1
-      : movingElement === 'photo' ? 100 - design.photoSize - 1
-        : movingElement === 'brandName' ? 22
-          : movingElement === 'qr' ? 100 - design.qrSize - 1
-            : movingElement === 'name' ? 99 - currentNameStyle.width
-            : movingElement === 'chairmanSignature' ? Math.min(60, 100 - design.chairmanSignatureSize - 1)
-                    : movingElement === 'seal' ? Math.min(80, 100 - design.sealSize - 1)
-                : movingElement === 'declaration' ? 8 : 39
-    const maxY = movingElement === 'qr' ? 100 - (design.qrSize * 85.6 / 54) - 1
-      : movingElement === 'logo' ? 100 - (design.logoSize * 85.6 / 54) - 1
-        : movingElement === 'photo' ? 100 - (design.photoSize * 85.6 / 54 * 3.8 / 3) - 1
-          : movingElement === 'name' ? 100 - estimatedNameHeightPercent(currentNameStyle, activeMember?.name || '', currentStyle.fontSize)
-          : movingElement === 'seal' ? Math.min(75, 100 - (design.sealSize * 85.6 / 54) - 1)
-            : movingElement === 'chairmanSignature' ? 82
-              : movingElement === 'declaration' ? 52
-          : 85
-    const x = Math.min(maxX, Math.max(0, ((event.clientX - rect.left) / rect.width) * 100))
-    const y = Math.min(maxY, Math.max(0, ((event.clientY - rect.top) / rect.height) * 100))
-    if (movingElement === 'name') {
-      updateMemberNamePosition({ x, y })
-      return
-    }
-    updateDesign(current => ({
-      ...current,
-      positions: { ...current.positions, [side]: { ...current.positions[side], [movingElement]: { x, y } } },
-    }))
-  }
-
-  const positionFor = (field: FieldId | 'logo' | 'brandName' | 'qr' | 'declaration' | 'chairmanSignature' | 'seal', index: number): Position => {
-    const position = design.positions[side][field]
+  const positionForSide = (targetSide: Side, field: ElementId, index: number, memberId?: string): Position => {
+    if (field === 'name' && memberId) return namePositionFor(targetSide, memberId)
+    const position = design.positions[targetSide][field]
     if (isPosition(position)) return position
     if (field === 'logo') return { x: 2, y: 3 }
     if (field === 'brandName') return { x: 19, y: 4 }
+    if (field === 'registration') return { x: 19, y: 12 }
+    if (field === 'website') return { x: 67, y: 96 }
+    if (field === 'brandStripe') return { x: 0, y: 0 }
     if (field === 'qr') return { x: 100 - design.qrSize - 3, y: 59 }
     if (field === 'declaration') return { x: 4, y: 23 }
     if (field === 'chairmanSignature') return { x: 4, y: 76 }
     if (field === 'seal') return { x: 39, y: 74 }
-    return defaultPosition(side, field, index)
+    if (field === 'authorization') return { x: 57, y: 82 }
+    return defaultPosition(targetSide, field, index)
+  }
+
+  const positionFor = (field: ElementId, index: number) => positionForSide(side, field, index, activeMember?.id)
+
+  const elementGeometry = (targetSide: Side, element: ElementId, index = 0, member?: Member) => {
+    const settings = design.elementSettings[targetSide][element] || {}
+    const nameStyle = nameStyleFor(targetSide, member?.id)
+    const position = positionForSide(targetSide, element, index, member?.id)
+    const fieldWidth = targetSide === 'back' && element === 'address' ? 60
+      : targetSide === 'back' && element === 'phone' ? 30
+        : targetSide === 'back' && element === 'joiningDate' ? 28
+          : targetSide === 'back' && element === 'validity' ? 30 : 60
+    const defaultWidth = element === 'logo' ? design.logoSize
+      : element === 'photo' ? design.photoSize
+        : element === 'qr' ? design.qrSize
+          : element === 'brandName' ? 77
+            : element === 'registration' ? 78
+              : element === 'website' ? 30
+                : element === 'brandStripe' ? 100
+                  : element === 'declaration' ? 92
+                    : element === 'chairmanSignature' ? design.chairmanSignatureSize
+                      : element === 'seal' ? design.sealSize
+                        : element === 'authorization' ? 40
+                          : element === 'name' ? nameStyle.width : fieldWidth
+    const defaultHeight = element === 'logo' || element === 'qr' ? defaultWidth * 85.6 / 54
+      : element === 'photo' ? defaultWidth * 85.6 / 54 * 3.8 / 3
+        : element === 'brandName' ? 8
+          : element === 'registration' ? 5
+            : element === 'website' ? 5
+              : element === 'brandStripe' ? 7
+                : element === 'declaration' ? 38
+                  : element === 'chairmanSignature' ? 17
+                    : element === 'seal' ? defaultWidth * 85.6 / 54
+                      : element === 'authorization' ? 12
+                                        : element === 'name' ? estimatedNameHeightPercent(nameStyle, member?.name || '', design.styles[targetSide].fontSize)
+                                          : element === 'signature' ? 12 : 10
+    const defaultLayers: Record<ElementId, number> = {
+      brandStripe: 0, brandName: 1, registration: 1, website: 1, logo: 2,
+      photo: 2, memberId: 2, name: 2, parentName: 2, designation: 2, department: 2,
+      dateOfBirth: 2, bloodGroup: 2, phone: 2, email: 2, address: 2, joiningDate: 2,
+      category: 2, validity: 2, branch: 2, signature: 2, declaration: 2,
+      chairmanSignature: 3, seal: 3, authorization: 3, qr: 4,
+    }
+    return {
+      x: position.x,
+      y: position.y,
+      width: element === 'name' ? nameStyle.width : typeof settings.width === 'number' && settings.width > 0 ? settings.width : defaultWidth,
+      height: typeof settings.height === 'number' && settings.height > 0 ? settings.height : defaultHeight,
+      rotation: settings.rotation || 0,
+      layer: settings.layer ?? defaultLayers[element],
+      visible: settings.visible !== false &&
+        (!FIELD_OPTIONS.some(field => field.id === element) || design.fields[targetSide].includes(element as FieldId)) &&
+        (element !== 'qr' || design.qrEnabled && design.qrSide === targetSide && (design.qrMode === 'uploaded' ? Boolean(design.uploadedQrData) : Boolean(member && qrImages[member.id]))) &&
+        (element !== 'declaration' || targetSide === 'back' && design.declarationEnabled && Boolean(design.declarationText.trim())) &&
+        (element !== 'chairmanSignature' && element !== 'seal' && element !== 'authorization' || targetSide === 'back'),
+      locked: settings.locked === true,
+    }
+  }
+
+  const updateElementSettings = (element: ElementId, patch: Partial<ElementSettings>) => {
+    updateDesign(current => ({
+      ...current,
+      elementSettings: {
+        ...current.elementSettings,
+        [side]: {
+          ...current.elementSettings[side],
+          [element]: { ...current.elementSettings[side][element], ...patch },
+        },
+      },
+    }))
+  }
+
+  const updateDuplicate = (id: string, patch: Partial<DuplicateElement>) => {
+    updateDesign(current => ({
+      ...current,
+      duplicates: {
+        ...current.duplicates,
+        [side]: current.duplicates[side].map(item => item.id === id ? { ...item, ...patch } : item),
+      },
+    }))
+  }
+
+  const duplicateGeometry = (item: DuplicateElement) => ({
+    x: item.position.x,
+    y: item.position.y,
+    width: item.width,
+    height: item.height,
+    rotation: item.rotation,
+    layer: item.layer,
+    visible: item.visible,
+    locked: item.locked,
+  })
+
+  const selectedGeometry = () => {
+    const duplicate = selectedDuplicateId
+      ? design.duplicates[side].find(item => item.id === selectedDuplicateId)
+      : undefined
+    return duplicate ? duplicateGeometry(duplicate) : selectedElement ? elementGeometry(side, selectedElement, 0, activeMember) : null
+  }
+
+  const updateSelectedSettings = (patch: Partial<ElementSettings>) => {
+    if (!selectedElement) return
+    if (selectedDuplicateId) {
+      updateDuplicate(selectedDuplicateId, patch)
+    } else {
+      updateElementSettings(selectedElement, patch)
+    }
+  }
+
+  const setElementPosition = (element: ElementId, position: Position) => {
+    if (element === 'name') {
+      updateMemberNamePosition(position)
+      return
+    }
+    updateDesign(current => ({
+      ...current,
+      positions: { ...current.positions, [side]: { ...current.positions[side], [element]: position } },
+    }))
+  }
+
+  const setSelectedPosition = (position: Position) => {
+    if (!selectedElement) return
+    if (selectedDuplicateId) updateDuplicate(selectedDuplicateId, { position })
+    else setElementPosition(selectedElement, position)
+  }
+
+  const beginElementMove = (event: React.PointerEvent<HTMLElement>, element: ElementId) => {
+    event.stopPropagation()
+    setSelectedElement(element)
+    setSelectedDuplicateId(null)
+    setMovingDuplicateId(null)
+    if (elementGeometry(side, element, 0, activeMember).locked) return
+    const rect = cardRef.current?.getBoundingClientRect()
+    if (rect) {
+      const geometry = elementGeometry(side, element, 0, activeMember)
+      pointerOffsetRef.current = {
+        x: ((event.clientX - rect.left) / rect.width) * 100 - geometry.x,
+        y: ((event.clientY - rect.top) / rect.height) * 100 - geometry.y,
+      }
+    }
+    beginHistoryGroup()
+    cardRef.current?.focus({ preventScroll: true })
+    cardRef.current?.setPointerCapture(event.pointerId)
+    setMovingElement(element)
+  }
+
+  const beginDuplicateMove = (event: React.PointerEvent<HTMLElement>, duplicate: DuplicateElement) => {
+    event.stopPropagation()
+    setSelectedElement(duplicate.source)
+    setSelectedDuplicateId(duplicate.id)
+    if (duplicate.locked) return
+    const rect = cardRef.current?.getBoundingClientRect()
+    if (rect) {
+      pointerOffsetRef.current = {
+        x: ((event.clientX - rect.left) / rect.width) * 100 - duplicate.position.x,
+        y: ((event.clientY - rect.top) / rect.height) * 100 - duplicate.position.y,
+      }
+    }
+    beginHistoryGroup()
+    cardRef.current?.focus({ preventScroll: true })
+    cardRef.current?.setPointerCapture(event.pointerId)
+    setMovingElement(duplicate.source)
+    setMovingDuplicateId(duplicate.id)
+  }
+
+  const beginElementResize = (event: React.PointerEvent<HTMLButtonElement>, element: ElementId, corner: ResizeState['corner'], duplicateId?: string) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const duplicate = duplicateId ? design.duplicates[side].find(item => item.id === duplicateId) : undefined
+    const geometry = duplicate ? duplicateGeometry(duplicate) : elementGeometry(side, element, 0, activeMember)
+    if (geometry.locked || !cardRef.current) return
+    beginHistoryGroup()
+    cardRef.current.setPointerCapture(event.pointerId)
+    setSelectedElement(element)
+    setResizeState({
+      element,
+      duplicateId,
+      corner,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      x: geometry.x,
+      y: geometry.y,
+      width: geometry.width,
+      height: geometry.height,
+    })
+  }
+
+  const updatePosition = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!cardRef.current || (!movingElement && !resizeState)) return
+    const rect = cardRef.current.getBoundingClientRect()
+    if (resizeState) {
+      const duplicate = resizeState.duplicateId
+        ? design.duplicates[side].find(item => item.id === resizeState.duplicateId)
+        : undefined
+      const dx = (event.clientX - resizeState.pointerX) / rect.width * 100
+      const dy = (event.clientY - resizeState.pointerY) / rect.height * 100
+      const growsRight = resizeState.corner.endsWith('e')
+      const growsDown = resizeState.corner.startsWith('s')
+      let width = Math.max(resizeState.element === 'name' ? 20 : 5, resizeState.width + (growsRight ? dx : -dx))
+      let height = Math.max(3, resizeState.height + (growsDown ? dy : -dy))
+      if (['logo', 'photo', 'qr'].includes(resizeState.element)) {
+        const ratio = resizeState.height / Math.max(1, resizeState.width)
+        const scaleX = width / resizeState.width
+        const scaleY = height / resizeState.height
+        const scale = Math.max(0.1, (scaleX + scaleY) / 2)
+        width = resizeState.width * scale
+        height = width * ratio
+      }
+      width = Math.min(width, 100)
+      height = Math.min(height, 100)
+      const x = Math.min(100 - width, Math.max(0, resizeState.x + (growsRight ? 0 : resizeState.width - width)))
+      const y = Math.min(100 - height, Math.max(0, resizeState.y + (growsDown ? 0 : resizeState.height - height)))
+      if (duplicate) {
+        updateDuplicate(duplicate.id, { width, height, position: { x, y } })
+      } else {
+        if (resizeState.element === 'name') updateMemberNameStyle({ width })
+        updateElementSettings(resizeState.element, { width, height })
+        if (resizeState.element !== 'name') setElementPosition(resizeState.element, { x, y })
+        else updateMemberNamePosition({ x, y })
+      }
+      return
+    }
+    if (!movingElement) return
+
+    const movingDuplicate = movingDuplicateId
+      ? design.duplicates[side].find(item => item.id === movingDuplicateId)
+      : undefined
+    const geometry = movingDuplicate
+      ? duplicateGeometry(movingDuplicate)
+      : elementGeometry(side, movingElement, 0, activeMember)
+    let x = Math.min(100 - geometry.width, Math.max(0, ((event.clientX - rect.left) / rect.width) * 100 - pointerOffsetRef.current.x))
+    let y = Math.min(100 - geometry.height, Math.max(0, ((event.clientY - rect.top) / rect.height) * 100 - pointerOffsetRef.current.y))
+    const grid = design.grid[side]
+    if (grid.snap) {
+      const xStep = grid.spacingCm / 8.56 * 100
+      const yStep = grid.spacingCm / 5.4 * 100
+      x = Math.round(x / xStep) * xStep
+      y = Math.round(y / yStep) * yStep
+    }
+
+    let guideX: number | null = null
+    let guideY: number | null = null
+    const nearestGuide = (center: number, values: number[]) =>
+      values.reduce((nearest, value) => Math.abs(center - value) < Math.abs(center - nearest) ? value : nearest, values[0])
+    const otherGeometries = ELEMENT_IDS
+      .filter(element => element !== movingElement && (!FIELD_OPTIONS.some(field => field.id === element) || design.fields[side].includes(element as FieldId)))
+      .map(element => elementGeometry(side, element, 0, activeMember))
+      .filter(item => item.visible)
+    const duplicateGeometries = design.duplicates[side]
+      .filter(item => item.id !== movingDuplicateId && item.visible)
+      .map(duplicateGeometry)
+    const centerX = x + geometry.width / 2
+    const centerY = y + geometry.height / 2
+    const xTarget = nearestGuide(centerX, [50, ...otherGeometries.map(item => item.x + item.width / 2), ...duplicateGeometries.map(item => item.x + item.width / 2)])
+    const yTarget = nearestGuide(centerY, [50, ...otherGeometries.map(item => item.y + item.height / 2), ...duplicateGeometries.map(item => item.y + item.height / 2)])
+    if (Math.abs(centerX - xTarget) <= 1.5) {
+      x = xTarget - geometry.width / 2
+      guideX = xTarget
+    }
+    if (Math.abs(centerY - yTarget) <= 1.5) {
+      y = yTarget - geometry.height / 2
+      guideY = yTarget
+    }
+    x = Math.min(100 - geometry.width, Math.max(0, x))
+    y = Math.min(100 - geometry.height, Math.max(0, y))
+    setAlignmentGuides({ x: guideX, y: guideY })
+    if (movingDuplicate) updateDuplicate(movingDuplicate.id, { position: { x, y } })
+    else setElementPosition(movingElement, { x, y })
+  }
+
+  const handleCardKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!selectedElement || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+    const geometry = selectedGeometry()
+    if (!geometry) return
+    if (geometry.locked) return
+    event.preventDefault()
+    const distance = event.shiftKey ? 1 : 0.1
+    const dx = event.key === 'ArrowLeft' ? -distance / 8.56 * 100 : event.key === 'ArrowRight' ? distance / 8.56 * 100 : 0
+    const dy = event.key === 'ArrowUp' ? -distance / 5.4 * 100 : event.key === 'ArrowDown' ? distance / 5.4 * 100 : 0
+    setSelectedPosition({
+      x: Math.min(100 - geometry.width, Math.max(0, geometry.x + dx)),
+      y: Math.min(100 - geometry.height, Math.max(0, geometry.y + dy)),
+    })
   }
 
   const backPositionFor = (element: 'declaration' | 'chairmanSignature' | 'seal'): Position => {
@@ -970,6 +1431,10 @@ export default function CreateIdentityCardPage() {
     setDesign(DEFAULT_DESIGN)
     setMemberNameOverrides({})
     setActiveTemplate('')
+    undoStackRef.current = []
+    redoStackRef.current = []
+    historyGroupRef.current = false
+    setHistoryVersion(version => version + 1)
     try {
       localStorage.removeItem(DESIGN_STORAGE_KEY)
     } catch (error) {
@@ -1088,6 +1553,80 @@ export default function CreateIdentityCardPage() {
     }
   }
 
+  const uploadQrImage = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) && !/\.(png|jpe?g|webp)$/i.test(file.name)) {
+      toast({ variant: 'destructive', title: 'Unsupported QR image format', description: 'Choose a PNG, JPG, JPEG, or WEBP image.' })
+      return
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      toast({ variant: 'destructive', title: 'QR image is too large', description: 'Choose an image smaller than 12 MB.' })
+      return
+    }
+
+    setQrUploading(true)
+    const source = URL.createObjectURL(file)
+    try {
+      const image = new Image()
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve()
+        image.onerror = () => reject(new Error('The selected QR image could not be decoded.'))
+        image.src = source
+      })
+      for (const maximumDimension of [768, 512, 384]) {
+        const scale = Math.min(1, maximumDimension / Math.max(image.naturalWidth, image.naturalHeight))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('QR image processing is unavailable in this browser.')
+        context.drawImage(image, 0, 0, canvas.width, canvas.height)
+        const imageData = canvas.toDataURL('image/png')
+        if (imageData.length > 800000) continue
+        const preview = new Image()
+        await new Promise<void>((resolve, reject) => {
+          preview.onload = () => resolve()
+          preview.onerror = () => reject(new Error('The processed QR image could not be previewed.'))
+          preview.src = imageData
+        })
+        const verified = await validateMembershipQrImage(preview)
+        updateDesign(current => ({
+          ...current,
+          qrEnabled: true,
+          qrMode: 'uploaded',
+          uploadedQrData: imageData,
+          uploadedQrVerified: verified,
+        }))
+        toast({
+          title: 'QR image uploaded',
+          description: verified
+            ? 'The image contains an official membership verification URL.'
+            : 'The image is available for printing, but its verification URL could not be confirmed.',
+        })
+        return
+      }
+      throw new Error('This QR image is too large to save. Choose a simpler or smaller image.')
+    } catch (error) {
+      console.error('Unable to process the uploaded identity-card QR image.', error)
+      toast({ variant: 'destructive', title: 'QR image upload failed', description: error instanceof Error ? error.message : 'Choose another QR image and try again.' })
+    } finally {
+      URL.revokeObjectURL(source)
+      setQrUploading(false)
+    }
+  }
+
+  const removeQrImage = () => {
+    updateDesign(current => ({
+      ...current,
+      uploadedQrData: '',
+      uploadedQrVerified: false,
+      qrMode: 'automatic',
+    }))
+    toast({ title: 'Uploaded QR image removed', description: 'Automatic membership verification QR generation is selected.' })
+  }
+
   const uploadBrandAsset = async (event: React.ChangeEvent<HTMLInputElement>, asset: BrandAssetKey) => {
     const file = event.target.files?.[0]
     event.target.value = ''
@@ -1138,6 +1677,7 @@ export default function CreateIdentityCardPage() {
       })
       setQrTokens(current => ({ ...current, [activeMember.id]: token }))
       setQrImages(current => ({ ...current, [activeMember.id]: image }))
+      updateDesign(current => ({ ...current, qrMode: 'automatic' }))
       toast({ title: 'Verification QR regenerated', description: 'The previous verification link has been revoked.' })
     } catch (error) {
       console.error('Unable to regenerate a membership verification QR code.', error)
@@ -1156,7 +1696,7 @@ export default function CreateIdentityCardPage() {
     }
     setQrPreparing(true)
     try {
-      if (design.qrEnabled) {
+      if (design.qrEnabled && design.qrMode === 'automatic') {
         const results = await Promise.all(selectedMembers.map(async member => {
           const token = await ensureMemberToken(member)
           const image = await QRCode.toDataURL(`https://www.humanrightsaffairs.org/verify-membership/${token}`, {
@@ -1180,46 +1720,106 @@ export default function CreateIdentityCardPage() {
 
   const printMembers = selectedMembers.length > 1 ? selectedMembers : activeMember ? [activeMember] : []
 
+  const elementStyleFor = (targetSide: Side, element: ElementId, member?: Member): React.CSSProperties => {
+    const geometry = elementGeometry(targetSide, element, 0, member)
+    return {
+      left: `${geometry.x}%`,
+      top: `${geometry.y}%`,
+      width: `${geometry.width}%`,
+      height: `${geometry.height}%`,
+      zIndex: geometry.layer,
+      transform: geometry.rotation ? `rotate(${geometry.rotation}deg)` : undefined,
+      display: geometry.visible ? undefined : 'none',
+      boxSizing: 'border-box',
+    }
+  }
+
+  const renderDuplicate = (member: Member, targetSide: Side, duplicate: DuplicateElement, editor: boolean): React.ReactNode => {
+    const source = duplicate.source
+    const qrImage = design.qrMode === 'uploaded' ? design.uploadedQrData : qrImages[member.id]
+    if (!duplicate.visible) return null
+    if (source === 'qr' && (!design.qrEnabled || design.qrSide !== targetSide || !qrImage)) return null
+    if (source === 'declaration' && (targetSide !== 'back' || !design.declarationEnabled || !design.declarationText.trim())) return null
+    if (['chairmanSignature', 'seal', 'authorization'].includes(source) && targetSide !== 'back') return null
+    const position = duplicate.position
+    const style: React.CSSProperties = {
+      left: `${position.x}%`,
+      top: `${position.y}%`,
+      width: `${duplicate.width}%`,
+      height: `${duplicate.height}%`,
+      zIndex: duplicate.layer,
+      transform: duplicate.rotation ? `rotate(${duplicate.rotation}deg)` : undefined,
+      boxSizing: 'border-box',
+    }
+    const className = editor ? `${styles.draggable}` : undefined
+    const onPointerDown = editor ? (event: React.PointerEvent<HTMLElement>) => beginDuplicateMove(event, duplicate) : undefined
+    const field = FIELD_OPTIONS.find(option => option.id === source)
+    if (field) {
+      const value = memberValue(member, field.id)
+      const signature = textValue(member.signatureUrl) || textValue(member.signature)
+      const image = source === 'photo' ? photoForMember(member) : source === 'signature' && /^(data:image\/|https?:\/\/)/i.test(signature) ? signature : ''
+      if (source !== 'photo' && source !== 'signature' && !value) return null
+      if ((source === 'photo' || source === 'signature') && !image && !value) return null
+      const nameStyle = nameStyleFor(targetSide, member.id)
+      const label = field.label
+      return (
+        <div key={duplicate.id} className={`${styles.cardField} ${className || ''} ${source === 'photo' ? styles.photoField : ''} ${source === 'signature' ? styles.signatureField : ''}`} onPointerDown={onPointerDown} style={{ ...style, color: design.styles[targetSide].text, fontSize: `${design.styles[targetSide].fontSize}px`, lineHeight: design.styles[targetSide].spacing, textAlign: source === 'name' ? nameStyle.alignment : design.styles[targetSide].alignment }}>
+          {source === 'photo'
+            ? <img src={image} alt="Member portrait duplicate" draggable={false} />
+            : source === 'signature'
+              ? image ? <img src={image} alt="Member signature duplicate" draggable={false} /> : signature
+              : <><strong>{label}</strong><span style={source === 'name' ? memberNameTextStyle(nameStyle, value, position.y, design.styles[targetSide].fontSize) : undefined}>{source === 'name' ? formatMemberName(value, nameStyle.casing) : value}</span></>}
+        </div>
+      )
+    }
+    if (source === 'logo') return <img key={duplicate.id} className={`${styles.logo} ${className || ''}`} src="/HRAT%20Logo%20Transparent.png" alt="Human Rights Affairs Trust logo duplicate" draggable={false} onPointerDown={onPointerDown} style={{ ...style, objectFit: 'contain' }} />
+    if (source === 'brandName') return <div key={duplicate.id} className={`${styles.orgName} ${className || ''}`} onPointerDown={onPointerDown} style={{ ...style, fontSize: `${design.brandFontSize}px` }}>HUMAN RIGHTS AFFAIRS TRUST</div>
+    if (source === 'registration') return <div key={duplicate.id} className={`${styles.registration} ${className || ''}`} onPointerDown={onPointerDown} style={style}>Registered by (Govt. of India), NITI Aayog · Reg. No. WB/2025/0762605</div>
+    if (source === 'website') return <div key={duplicate.id} className={`${styles.website} ${className || ''}`} onPointerDown={onPointerDown} style={style}>www.humanrightsaffairs.org</div>
+    if (source === 'brandStripe') return <div key={duplicate.id} className={`${styles.brandStripe} ${className || ''}`} onPointerDown={onPointerDown} style={style} />
+    if (source === 'qr') return <div key={duplicate.id} className={`${styles.qrCode} ${className || ''}`} onPointerDown={onPointerDown} style={style}><img src={qrImage} alt="Membership verification QR duplicate" draggable={false} /></div>
+    if (source === 'declaration') return <div key={duplicate.id} className={`${styles.declaration} ${className || ''}`} onPointerDown={onPointerDown} style={{ ...style, fontSize: `${design.declarationFontSize}px`, lineHeight: design.declarationLineSpacing, textAlign: design.declarationAlignment }}>{design.declarationText}</div>
+    if (source === 'chairmanSignature') return <div key={duplicate.id} className={`${styles.chairmanSignature} ${className || ''}`} onPointerDown={onPointerDown} style={{ ...style, textAlign: design.authorizationAlignment }}>{chairmanSignature ? <img src={chairmanSignature} alt="All India Chairman signature duplicate" /> : <div className={styles.signaturePlaceholder} />}<span>Signature of All India Chairman</span></div>
+    if (source === 'seal') return officialSeal
+      ? <img key={duplicate.id} className={`${styles.officialSeal} ${className || ''}`} src={officialSeal} alt="Official Trust seal duplicate" onPointerDown={onPointerDown} style={style} />
+      : <div key={duplicate.id} className={`${styles.sealPlaceholder} ${className || ''}`} onPointerDown={onPointerDown} style={style}>Official Trust Seal</div>
+    return <div key={duplicate.id} className={`${styles.authorizationArea} ${className || ''}`} onPointerDown={onPointerDown} style={{ ...style, textAlign: design.authorizationAlignment }}><strong>ALL INDIA CHAIRMAN</strong><span>HUMAN RIGHTS AFFAIRS TRUST<br />OFFICIAL AUTHORIZATION</span></div>
+  }
+
   const renderCard = (member: Member, printSide: Side, printIndex: number) => {
     const printStyles = design.styles[printSide]
     const memberNameStyle = nameStyleFor(printSide, member.id)
     const memberNamePosition = namePositionFor(printSide, member.id)
     const printFields = design.fields[printSide]
     const sidePositions = design.positions[printSide]
-    const logoPosition = isPosition(sidePositions.logo) ? sidePositions.logo : { x: 2, y: 3 }
-    const brandPosition = isPosition(sidePositions.brandName) ? sidePositions.brandName : { x: 19, y: 4 }
-    const qrPosition = isPosition(sidePositions.qr) ? sidePositions.qr : { x: 100 - design.qrSize - 3, y: 59 }
-    const declarationPosition = isPosition(sidePositions.declaration) ? sidePositions.declaration : { x: 4, y: 23 }
-    const chairmanPosition = isPosition(sidePositions.chairmanSignature) ? sidePositions.chairmanSignature : { x: 4, y: 79 }
-    const sealPosition = isPosition(sidePositions.seal) ? sidePositions.seal : { x: 40, y: 75 }
+    const qrImage = design.qrMode === 'uploaded' ? design.uploadedQrData : qrImages[member.id]
     return (
       <div
         className={styles.card}
         key={`${member.id}-${printSide}-${printIndex}`}
         style={{ backgroundColor: printStyles.background, borderColor: printStyles.border, borderWidth: `${printStyles.borderWidth}px`, fontFamily: printStyles.font }}
       >
-        <div className={styles.brandStripe} />
-        <div className={styles.orgName} style={{ left: `${brandPosition.x}%`, top: `${brandPosition.y}%`, fontSize: `${design.brandFontSize}px` }}>HUMAN RIGHTS AFFAIRS TRUST</div>
-        <div className={styles.registration}>Registered by (Govt. of India), NITI Aayog · Reg. No. WB/2025/0762605</div>
+        <div className={styles.brandStripe} style={elementStyleFor(printSide, 'brandStripe', member)} />
+        <div className={styles.orgName} style={{ ...elementStyleFor(printSide, 'brandName', member), fontSize: `${design.brandFontSize}px` }}>HUMAN RIGHTS AFFAIRS TRUST</div>
+        <div className={styles.registration} style={elementStyleFor(printSide, 'registration', member)}>Registered by (Govt. of India), NITI Aayog · Reg. No. WB/2025/0762605</div>
         <img
           className={styles.logo}
           src="/HRAT%20Logo%20Transparent.png"
           alt="Human Rights Affairs Trust logo"
           draggable={false}
-          style={{ left: `${logoPosition.x}%`, top: `${logoPosition.y}%`, width: `${design.logoSize}%` }}
+          style={{ ...elementStyleFor(printSide, 'logo', member), objectFit: 'contain' }}
         />
-        <div className={styles.website}>www.humanrightsaffairs.org</div>
-        {design.qrEnabled && design.qrSide === printSide && qrImages[member.id] && (
-          <div className={styles.qrCode} style={{ left: `${qrPosition.x}%`, top: `${qrPosition.y}%`, width: `${design.qrSize}%` }}>
-            <img src={qrImages[member.id]} alt={`Verification QR for ${member.memberId || 'member'}`} />
+        <div className={styles.website} style={elementStyleFor(printSide, 'website', member)}>www.humanrightsaffairs.org</div>
+        {design.qrEnabled && design.qrSide === printSide && qrImage && (
+          <div className={styles.qrCode} style={elementStyleFor(printSide, 'qr', member)}>
+            <img src={qrImage} alt={`Verification QR for ${member.memberId || 'member'}`} />
           </div>
         )}
         {printSide === 'back' && design.declarationEnabled && design.declarationText.trim() && (
           <div
             className={styles.declaration}
             style={{
-              left: `${declarationPosition.x}%`,
-              top: `${declarationPosition.y}%`,
+              ...elementStyleFor(printSide, 'declaration', member),
               fontSize: `${design.declarationFontSize}px`,
               lineHeight: design.declarationLineSpacing,
               textAlign: design.declarationAlignment,
@@ -1232,7 +1832,7 @@ export default function CreateIdentityCardPage() {
           <>
             <div
               className={styles.chairmanSignature}
-              style={{ left: `${chairmanPosition.x}%`, top: `${chairmanPosition.y}%`, width: `${design.chairmanSignatureSize}%`, textAlign: design.authorizationAlignment }}
+              style={{ ...elementStyleFor(printSide, 'chairmanSignature', member), textAlign: design.authorizationAlignment }}
             >
               {chairmanSignature
                 ? <img src={chairmanSignature} alt="All India Chairman signature" />
@@ -1244,10 +1844,10 @@ export default function CreateIdentityCardPage() {
                 className={styles.officialSeal}
                 src={officialSeal}
                 alt="Official Human Rights Affairs Trust seal"
-                style={{ left: `${sealPosition.x}%`, top: `${sealPosition.y}%`, width: `${design.sealSize}%` }}
+                style={elementStyleFor(printSide, 'seal', member)}
               />
             )}
-            <div className={styles.authorizationArea} style={{ textAlign: design.authorizationAlignment }}>
+            <div className={styles.authorizationArea} style={{ ...elementStyleFor(printSide, 'authorization', member), textAlign: design.authorizationAlignment }}>
               <strong>ALL INDIA CHAIRMAN</strong>
               <span>HUMAN RIGHTS AFFAIRS TRUST<br />OFFICIAL AUTHORIZATION</span>
             </div>
@@ -1257,6 +1857,8 @@ export default function CreateIdentityCardPage() {
           const value = memberValue(member, fieldId)
           const signature = textValue(member.signatureUrl) || textValue(member.signature)
           const image = fieldId === 'photo' ? photoForMember(member) : fieldId === 'signature' && /^(data:image\/|https?:\/\/)/i.test(signature) ? signature : ''
+          const geometry = elementGeometry(printSide, fieldId, index, member)
+          if (!geometry.visible) return null
           if (fieldId !== 'photo' && fieldId !== 'signature' && !value) return null
           if ((fieldId === 'photo' || fieldId === 'signature') && !image && !value) return null
           const position = fieldId === 'name'
@@ -1268,7 +1870,7 @@ export default function CreateIdentityCardPage() {
               key={fieldId}
               className={`${styles.cardField} ${fieldId === 'photo' ? styles.photoField : ''} ${fieldId === 'signature' ? styles.signatureField : ''}`}
               style={{
-                left: `${position.x}%`, top: `${position.y}%`,
+                ...elementStyleFor(printSide, fieldId, member),
                 color: printStyles.text, fontSize: `${printStyles.fontSize}px`,
                 lineHeight: printStyles.spacing, textAlign: fieldId === 'name' ? memberNameStyle.alignment : printStyles.alignment,
                 maxWidth: fieldId === 'name'
@@ -1276,7 +1878,7 @@ export default function CreateIdentityCardPage() {
                   : printSide === 'back'
                   ? fieldId === 'address' ? '60%' : fieldId === 'phone' ? '30%' : fieldId === 'joiningDate' ? '28%' : fieldId === 'validity' ? '30%' : undefined
                   : undefined,
-                ...(fieldId === 'photo' ? { width: `${design.photoSize}%` } : fieldId === 'name' ? { width: `${memberNameStyle.width}%` } : {}),
+                ...(fieldId === 'name' ? { width: `${memberNameStyle.width}%` } : {}),
               }}
             >
               {fieldId === 'photo'
@@ -1287,6 +1889,7 @@ export default function CreateIdentityCardPage() {
             </div>
           )
         })}
+        {design.duplicates[printSide].map(duplicate => renderDuplicate(member, printSide, duplicate, false))}
       </div>
     )
   }
@@ -1296,7 +1899,7 @@ export default function CreateIdentityCardPage() {
   }
 
   return (
-    <main ref={pageRef} className={`${styles.printPage} min-h-screen bg-slate-50 p-4 text-slate-900 md:p-8`}>
+    <main ref={pageRef} data-history-version={historyVersion} className={`${styles.printPage} min-h-screen bg-slate-50 p-4 text-slate-900 md:p-8`}>
     <div className={styles.screenOnly}>
         <header className="mb-6 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
           <div>
@@ -1305,6 +1908,8 @@ export default function CreateIdentityCardPage() {
             <p className="mt-1 text-sm text-slate-500">Build and print CR80 double-sided member cards. Designs are saved locally; registry records remain unchanged.</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={!undoStackRef.current.length} onClick={undoDesign}><Undo2 className="mr-2 h-4 w-4" />Undo</Button>
+            <Button variant="outline" disabled={!redoStackRef.current.length} onClick={redoDesign}><Redo2 className="mr-2 h-4 w-4" />Redo</Button>
             <Button variant="outline" onClick={resetDesign}><RotateCcw className="mr-2 h-4 w-4" />Reset design</Button>
             <Button variant="outline" onClick={saveDesign}><Save className="mr-2 h-4 w-4" />Save design</Button>
             <Button onClick={printCards} disabled={!selectedMembers.length || photosLoading || qrPreparing} className="bg-[#001f54]">
@@ -1352,7 +1957,7 @@ export default function CreateIdentityCardPage() {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex gap-2">
                 {(['front', 'back'] as Side[]).map(item => (
-                  <Button key={item} variant={side === item ? 'default' : 'outline'} onClick={() => setSide(item)} className={side === item ? 'bg-[#001f54]' : ''}>
+                  <Button key={item} variant={side === item ? 'default' : 'outline'} onClick={() => { setSide(item); setSelectedElement(null); setSelectedDuplicateId(null) }} className={side === item ? 'bg-[#001f54]' : ''}>
                     {item === 'front' ? 'Front side' : 'Back side'}
                   </Button>
                 ))}
@@ -1364,42 +1969,58 @@ export default function CreateIdentityCardPage() {
                 ref={cardRef}
                 className={styles.card}
                 style={{ backgroundColor: currentStyle.background, borderColor: currentStyle.border, borderWidth: `${currentStyle.borderWidth}px`, fontFamily: currentStyle.font }}
+                tabIndex={0}
+                onKeyDown={handleCardKeyDown}
+                onPointerDown={event => {
+                  if (event.target === event.currentTarget) {
+                    setSelectedElement(null)
+                    setSelectedDuplicateId(null)
+                  }
+                }}
                 onPointerMove={updatePosition}
-                onPointerUp={() => setMovingElement(null)}
-                onPointerCancel={() => setMovingElement(null)}
+                onPointerUp={() => {
+                  setMovingElement(null)
+                  setMovingDuplicateId(null)
+                  setResizeState(null)
+                  setAlignmentGuides({ x: null, y: null })
+                  finishHistoryGroup()
+                }}
+                onPointerCancel={() => {
+                  setMovingElement(null)
+                  setMovingDuplicateId(null)
+                  setResizeState(null)
+                  setAlignmentGuides({ x: null, y: null })
+                  finishHistoryGroup()
+                }}
               >
-                <div className={styles.brandStripe} />
-                <div className={styles.registration}>Registered by (Govt. of India), NITI Aayog · Reg. No. WB/2025/0762605</div>
+                <div className={`${styles.brandStripe} ${styles.draggable}`} onPointerDown={event => beginElementMove(event, 'brandStripe')} style={elementStyleFor(side, 'brandStripe', activeMember)} />
+                <div className={`${styles.registration} ${styles.draggable}`} onPointerDown={event => beginElementMove(event, 'registration')} style={elementStyleFor(side, 'registration', activeMember)}>Registered by (Govt. of India), NITI Aayog · Reg. No. WB/2025/0762605</div>
                 {(() => {
-                  const position = positionFor('logo', -1)
-                  return <img className={`${styles.logo} ${styles.draggable}`} src="/HRAT%20Logo%20Transparent.png" alt="Human Rights Affairs Trust logo" draggable={false} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement('logo') }} style={{ left: `${position.x}%`, top: `${position.y}%`, width: `${design.logoSize}%` }} />
+                  return <img className={`${styles.logo} ${styles.draggable}`} src="/HRAT%20Logo%20Transparent.png" alt="Human Rights Affairs Trust logo" draggable={false} onPointerDown={event => beginElementMove(event, 'logo')} style={{ ...elementStyleFor(side, 'logo', activeMember), objectFit: 'contain' }} />
                 })()}
                 {(() => {
-                  const position = positionFor('brandName', -1)
-                  return <div className={`${styles.orgName} ${styles.draggable}`} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement('brandName') }} style={{ left: `${position.x}%`, top: `${position.y}%`, fontSize: `${design.brandFontSize}px` }}>HUMAN RIGHTS AFFAIRS TRUST</div>
+                  return <div className={`${styles.orgName} ${styles.draggable}`} onPointerDown={event => beginElementMove(event, 'brandName')} style={{ ...elementStyleFor(side, 'brandName', activeMember), fontSize: `${design.brandFontSize}px` }}>HUMAN RIGHTS AFFAIRS TRUST</div>
                 })()}
-                <div className={styles.website}>www.humanrightsaffairs.org</div>
-                {design.qrEnabled && design.qrSide === side && activeMember && qrImages[activeMember.id] && (() => {
-                  const position = positionFor('qr', -1)
+                <div className={`${styles.website} ${styles.draggable}`} onPointerDown={event => beginElementMove(event, 'website')} style={elementStyleFor(side, 'website', activeMember)}>www.humanrightsaffairs.org</div>
+                {design.qrEnabled && design.qrSide === side && activeMember && (design.qrMode === 'uploaded' ? design.uploadedQrData : qrImages[activeMember.id]) && (() => {
                   return (
                     <div
                       className={`${styles.qrCode} ${styles.draggable}`}
-                      onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement('qr') }}
-                      style={{ left: `${position.x}%`, top: `${position.y}%`, width: `${design.qrSize}%` }}
+                      onPointerDown={event => beginElementMove(event, 'qr')}
+                      style={elementStyleFor(side, 'qr', activeMember)}
                       title="Drag to reposition QR code"
                     >
-                      <img src={qrImages[activeMember.id]} alt="Membership verification QR code" draggable={false} />
+                      <img src={design.qrMode === 'uploaded' ? design.uploadedQrData : qrImages[activeMember.id]} alt="Membership verification QR code" draggable={false} />
                     </div>
                   )
                 })()}
                 {side === 'back' && design.declarationEnabled && design.declarationText.trim() && (() => {
-                  const position = positionFor('declaration', -1)
                   return (
                     <div
-                      className={styles.declaration}
+                      className={`${styles.declaration} ${styles.draggable}`}
+                      onPointerDown={event => beginElementMove(event, 'declaration')}
                       style={{
-                        left: `${position.x}%`,
-                        top: `${position.y}%`,
+                        ...elementStyleFor(side, 'declaration', activeMember),
                         fontSize: `${design.declarationFontSize}px`,
                         lineHeight: design.declarationLineSpacing,
                         textAlign: design.declarationAlignment,
@@ -1410,14 +2031,12 @@ export default function CreateIdentityCardPage() {
                   )
                 })()}
                 {side === 'back' && (() => {
-                  const signaturePosition = positionFor('chairmanSignature', -1)
-                  const sealPosition = positionFor('seal', -1)
                   return (
                     <>
                       <div
                         className={`${styles.chairmanSignature} ${styles.draggable}`}
-                        onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement('chairmanSignature') }}
-                        style={{ left: `${signaturePosition.x}%`, top: `${signaturePosition.y}%`, width: `${design.chairmanSignatureSize}%`, textAlign: design.authorizationAlignment }}
+                        onPointerDown={event => beginElementMove(event, 'chairmanSignature')}
+                        style={{ ...elementStyleFor(side, 'chairmanSignature', activeMember), textAlign: design.authorizationAlignment }}
                         title="Drag Chairman signature block to reposition"
                       >
                         {chairmanSignature
@@ -1431,16 +2050,16 @@ export default function CreateIdentityCardPage() {
                             src={officialSeal}
                             alt="Official Human Rights Affairs Trust seal preview"
                             draggable={false}
-                            onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement('seal') }}
-                            style={{ left: `${sealPosition.x}%`, top: `${sealPosition.y}%`, width: `${design.sealSize}%` }}
+                            onPointerDown={event => beginElementMove(event, 'seal')}
+                            style={elementStyleFor(side, 'seal', activeMember)}
                           />
                         : <div
                             className={`${styles.sealPlaceholder} ${styles.draggable}`}
-                            onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement('seal') }}
-                            style={{ left: `${sealPosition.x}%`, top: `${sealPosition.y}%`, width: `${design.sealSize}%` }}
+                            onPointerDown={event => beginElementMove(event, 'seal')}
+                            style={elementStyleFor(side, 'seal', activeMember)}
                             title="Upload official Trust seal"
                           >Official Trust Seal</div>}
-                      <div className={styles.authorizationArea} style={{ textAlign: design.authorizationAlignment }}>
+                      <div className={`${styles.authorizationArea} ${styles.draggable}`} onPointerDown={event => beginElementMove(event, 'authorization')} style={{ ...elementStyleFor(side, 'authorization', activeMember), textAlign: design.authorizationAlignment }}>
                         <strong>ALL INDIA CHAIRMAN</strong>
                         <span>HUMAN RIGHTS AFFAIRS TRUST<br />OFFICIAL AUTHORIZATION</span>
                       </div>
@@ -1452,6 +2071,8 @@ export default function CreateIdentityCardPage() {
                   const memberNameStyle = nameStyleFor(side, activeMember.id)
                   const signature = textValue(activeMember.signatureUrl) || textValue(activeMember.signature)
                   const image = fieldId === 'photo' ? photoForMember(activeMember) : fieldId === 'signature' && /^(data:image\/|https?:\/\/)/i.test(signature) ? signature : ''
+                  const geometry = elementGeometry(side, fieldId, index, activeMember)
+                  if (!geometry.visible) return null
                   if (fieldId !== 'photo' && fieldId !== 'signature' && !value) return null
                   if ((fieldId === 'photo' || fieldId === 'signature') && !image && !value) return null
                   const position = fieldId === 'name' ? currentNamePosition : positionFor(fieldId, index)
@@ -1460,10 +2081,9 @@ export default function CreateIdentityCardPage() {
                     <div
                       key={fieldId}
                       className={`${styles.cardField} ${styles.draggable} ${fieldId === 'photo' ? styles.photoField : ''} ${fieldId === 'signature' ? styles.signatureField : ''}`}
-                      onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement(fieldId) }}
+                      onPointerDown={event => beginElementMove(event, fieldId)}
                       style={{
-                        left: `${position.x}%`,
-                        top: `${position.y}%`,
+                        ...elementStyleFor(side, fieldId, activeMember),
                         color: currentStyle.text,
                         fontSize: `${currentStyle.fontSize}px`,
                         lineHeight: currentStyle.spacing,
@@ -1473,7 +2093,7 @@ export default function CreateIdentityCardPage() {
                           : side === 'back'
                           ? fieldId === 'address' ? '60%' : fieldId === 'phone' ? '30%' : fieldId === 'joiningDate' ? '28%' : fieldId === 'validity' ? '30%' : undefined
                           : undefined,
-                        ...(fieldId === 'photo' ? { width: `${design.photoSize}%` } : fieldId === 'name' ? { width: `${memberNameStyle.width}%` } : {}),
+                        ...(fieldId === 'name' ? { width: `${memberNameStyle.width}%` } : {}),
                       }}
                       title="Drag to reposition"
                     >
@@ -1485,9 +2105,182 @@ export default function CreateIdentityCardPage() {
                     </div>
                   )
                 }) : <div className={styles.emptyCard}><UserRound className="h-8 w-8" /><span>Select a registered member to preview</span></div>}
+                {activeMember && design.duplicates[side].map(duplicate => renderDuplicate(activeMember, side, duplicate, true))}
+                {design.grid[side].visible && (
+                  <div
+                    className={styles.gridOverlay}
+                    aria-hidden="true"
+                    style={{
+                      backgroundSize: `${design.grid[side].spacingCm / 8.56 * 100}% ${design.grid[side].spacingCm / 5.4 * 100}%`,
+                    }}
+                  />
+                )}
+                <div className={styles.safeMargin} aria-hidden="true" />
+                {alignmentGuides.x !== null && <div className={styles.alignmentGuideVertical} style={{ left: `${alignmentGuides.x}%` }} />}
+                {alignmentGuides.y !== null && <div className={styles.alignmentGuideHorizontal} style={{ top: `${alignmentGuides.y}%` }} />}
+                {selectedElement && (() => {
+                  const geometry = selectedGeometry()
+                  if (!geometry) return null
+                  if (!geometry.visible) return null
+                  const coordinates = `X ${((geometry.x / 100) * 8.56).toFixed(2)} cm · Y ${((geometry.y / 100) * 5.4).toFixed(2)} cm`
+                  return (
+                    <div
+                      className={styles.selectionFrame}
+                      style={{
+                        left: `${geometry.x}%`,
+                        top: `${geometry.y}%`,
+                        width: `${geometry.width}%`,
+                        height: `${geometry.height}%`,
+                        zIndex: 30,
+                        transform: geometry.rotation ? `rotate(${geometry.rotation}deg)` : undefined,
+                      }}
+                      aria-label={`Selected ${selectedElement}: ${coordinates}`}
+                    >
+                      <span className={styles.selectionCoordinates}>{coordinates}</span>
+                      {!geometry.locked && (['nw', 'ne', 'sw', 'se'] as ResizeState['corner'][]).map(corner => (
+                        <button
+                          key={corner}
+                          type="button"
+                          aria-label={`Resize ${selectedElement} from ${corner}`}
+                          className={`${styles.resizeHandle} ${styles[`handle${corner.toUpperCase()}`]}`}
+                          onPointerDown={event => beginElementResize(event, selectedElement, corner, selectedDuplicateId || undefined)}
+                        />
+                      ))}
+                    </div>
+                  )
+                })()}
               </div>
             </div>
             <p className="mt-2 text-center text-xs text-slate-500">Drag logo or card fields to position them. Empty selected member fields are omitted on the printed card.</p>
+
+            <section className="mt-4 rounded-xl border border-slate-200 bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-sm font-bold">{side === 'front' ? 'Front' : 'Back'} canvas grid</h3>
+                <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
+                  <label className="flex items-center gap-2">
+                    <Checkbox checked={design.grid[side].visible} onCheckedChange={checked => updateDesign(current => ({
+                      ...current, grid: { ...current.grid, [side]: { ...current.grid[side], visible: checked === true } },
+                    }))} />
+                    Show grid
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <Checkbox checked={design.grid[side].snap} onCheckedChange={checked => updateDesign(current => ({
+                      ...current, grid: { ...current.grid, [side]: { ...current.grid[side], snap: checked === true } },
+                    }))} />
+                    Snap to grid
+                  </label>
+                </div>
+              </div>
+              <label className="mt-3 block text-xs font-semibold">
+                Grid spacing: {design.grid[side].spacingCm.toFixed(1)} cm
+                <input
+                  type="range"
+                  min="0.1"
+                  max="1"
+                  step="0.1"
+                  value={design.grid[side].spacingCm}
+                  onChange={event => updateDesign(current => ({
+                    ...current,
+                    grid: { ...current.grid, [side]: { ...current.grid[side], spacingCm: Number(event.target.value) } },
+                  }))}
+                  className="mt-2 w-full accent-[#001f54]"
+                />
+              </label>
+              <p className="mt-2 text-[11px] text-slate-500">The grid and safe-margin guides are editor-only and never print.</p>
+            </section>
+
+            {selectedElement && (() => {
+              const geometry = selectedGeometry()
+              if (!geometry) return null
+              const updateGeometry = (patch: Partial<ElementSettings>) => updateSelectedSettings(patch)
+              const position = { x: geometry.x, y: geometry.y }
+              const visible = geometry.visible
+              const selectedDuplicate = selectedDuplicateId
+                ? design.duplicates[side].find(item => item.id === selectedDuplicateId)
+                : undefined
+              return (
+                <section className="mt-4 rounded-xl border border-blue-200 bg-blue-50/50 p-3">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold">Selected: {FIELD_OPTIONS.find(field => field.id === selectedElement)?.label || selectedElement}</h3>
+                      <p className="text-[11px] text-slate-500">Position and size use the physical CR80 card dimensions.</p>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      <Button size="sm" variant="outline" onClick={() => {
+                        const highest = Math.max(geometry.layer, ...ELEMENT_IDS.map(element => elementGeometry(side, element, 0, activeMember).layer), ...design.duplicates[side].map(item => item.layer))
+                        updateGeometry({ layer: Math.min(20, highest + 1) })
+                      }}>Bring to front</Button>
+                      <Button size="sm" variant="outline" onClick={() => {
+                        const lowest = Math.min(geometry.layer, ...ELEMENT_IDS.map(element => elementGeometry(side, element, 0, activeMember).layer), ...design.duplicates[side].map(item => item.layer))
+                        updateGeometry({ layer: Math.max(-10, lowest - 1) })
+                      }}>Send to back</Button>
+                      <Button size="sm" variant="outline" onClick={() => {
+                        const id = crypto.randomUUID()
+                        const duplicate: DuplicateElement = {
+                          id,
+                          source: selectedElement,
+                          position: { x: Math.min(100 - geometry.width, geometry.x + 2), y: Math.min(100 - geometry.height, geometry.y + 2) },
+                          width: geometry.width,
+                          height: geometry.height,
+                          rotation: geometry.rotation,
+                          layer: Math.min(20, geometry.layer + 1),
+                          visible: true,
+                          locked: false,
+                        }
+                        updateDesign(current => ({ ...current, duplicates: { ...current.duplicates, [side]: [...current.duplicates[side], duplicate] } }))
+                        setSelectedDuplicateId(id)
+                      }}>Duplicate</Button>
+                      <Button size="sm" variant="outline" onClick={() => {
+                        if (selectedDuplicate) {
+                          updateDesign(current => ({ ...current, duplicates: { ...current.duplicates, [side]: current.duplicates[side].filter(item => item.id !== selectedDuplicate.id) } }))
+                          setSelectedDuplicateId(null)
+                          setSelectedElement(null)
+                        } else if (FIELD_OPTIONS.some(field => field.id === selectedElement)) {
+                          toggleField(selectedElement as FieldId, false)
+                        } else {
+                          updateGeometry({ visible: false })
+                        }
+                      }}>
+                        <Trash2 className="mr-1 h-3.5 w-3.5" />Delete
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="text-[11px] font-semibold">X position (cm)
+                      <Input type="number" min="0" max="8.56" step="0.01" value={((position.x / 100) * 8.56).toFixed(2)} onChange={event => setSelectedPosition({ ...position, x: Math.min(100 - geometry.width, Math.max(0, Number(event.target.value) / 8.56 * 100)) })} className="mt-1 h-9" />
+                    </label>
+                    <label className="text-[11px] font-semibold">Y position (cm)
+                      <Input type="number" min="0" max="5.4" step="0.01" value={((position.y / 100) * 5.4).toFixed(2)} onChange={event => setSelectedPosition({ ...position, y: Math.min(100 - geometry.height, Math.max(0, Number(event.target.value) / 5.4 * 100)) })} className="mt-1 h-9" />
+                    </label>
+                    <label className="text-[11px] font-semibold">Width (cm)
+                      <Input type="number" min="0.3" max="8.56" step="0.01" value={((geometry.width / 100) * 8.56).toFixed(2)} onChange={event => {
+                        const width = Math.min(100, Math.max(3, Number(event.target.value) / 8.56 * 100))
+                        if (selectedDuplicate) updateDuplicate(selectedDuplicate.id, { width })
+                        else if (selectedElement === 'name') updateMemberNameStyle({ width: Math.min(92, Math.max(20, width)) })
+                        else updateGeometry({ width })
+                      }} className="mt-1 h-9" />
+                    </label>
+                    <label className="text-[11px] font-semibold">Height (cm)
+                      <Input type="number" min="0.3" max="5.4" step="0.01" value={((geometry.height / 100) * 5.4).toFixed(2)} onChange={event => updateGeometry({ height: Math.min(100, Math.max(3, Number(event.target.value) / 5.4 * 100)) })} className="mt-1 h-9" />
+                    </label>
+                    <label className="text-[11px] font-semibold">Rotation: {geometry.rotation}°
+                      <input type="range" min="-180" max="180" value={geometry.rotation} onChange={event => updateGeometry({ rotation: Number(event.target.value) })} className="mt-2 w-full accent-[#001f54]" />
+                    </label>
+                    <label className="text-[11px] font-semibold">Layer order
+                      <Input type="number" min="-10" max="20" value={geometry.layer} onChange={event => updateGeometry({ layer: Math.min(20, Math.max(-10, Number(event.target.value))) })} className="mt-1 h-9" />
+                    </label>
+                    <label className="flex items-center gap-2 self-end text-xs font-semibold">
+                      <Checkbox checked={visible} onCheckedChange={checked => updateGeometry({ visible: checked === true })} />
+                      Visible on this side
+                    </label>
+                    <label className="flex items-center gap-2 self-end text-xs font-semibold">
+                      <Checkbox checked={geometry.locked} onCheckedChange={checked => updateGeometry({ locked: checked === true })} />
+                      Lock position
+                    </label>
+                  </div>
+                </section>
+              )
+            })()}
 
             <section className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1597,31 +2390,57 @@ export default function CreateIdentityCardPage() {
                 </Button>
               </div>
               {design.qrEnabled && (
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  <label className="text-xs font-semibold">QR placement side
-                    <select value={design.qrSide} onChange={event => updateDesign(current => ({ ...current, qrSide: event.target.value as Side }))} className="mt-1 h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm">
-                      <option value="front">Front side</option>
-                      <option value="back">Back side</option>
-                    </select>
-                  </label>
-                  <label className="text-xs font-semibold">QR size: {design.qrSize}%
-                    <input type="range" min="16" max="30" value={design.qrSize} onChange={event => updateDesign(current => {
-                      const qrSize = Number(event.target.value)
-                      const qrX = Math.min(100 - qrSize - 1, current.positions.front.qr?.x ?? 100 - qrSize - 3)
-                      const qrY = Math.min(100 - (qrSize * 85.6 / 54) - 1, current.positions.front.qr?.y ?? 59)
-                      const backX = Math.min(100 - qrSize - 1, current.positions.back.qr?.x ?? 100 - qrSize - 3)
-                      const backY = Math.min(100 - (qrSize * 85.6 / 54) - 1, current.positions.back.qr?.y ?? 59)
-                      return {
-                        ...current,
-                        qrSize,
-                        positions: {
-                          ...current.positions,
-                          front: { ...current.positions.front, qr: { x: qrX, y: qrY } },
-                          back: { ...current.positions.back, qr: { x: backX, y: backY } },
-                        },
-                      }
-                    })} className="mt-2 w-full accent-[#001f54]" />
-                  </label>
+                <div className="mt-3 space-y-3">
+                  <input ref={qrInputRef} type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" onChange={uploadQrImage} className="hidden" />
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant={design.qrMode === 'automatic' ? 'default' : 'outline'} onClick={() => updateDesign(current => ({ ...current, qrMode: 'automatic' }))}>
+                      Use automatically generated QR
+                    </Button>
+                    <Button size="sm" variant={design.qrMode === 'uploaded' ? 'default' : 'outline'} disabled={!design.uploadedQrData} onClick={() => updateDesign(current => ({ ...current, qrMode: 'uploaded' }))}>
+                      Use uploaded QR
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={qrUploading} onClick={() => qrInputRef.current?.click()}>
+                      {qrUploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}
+                      {design.uploadedQrData ? 'Replace QR code' : 'Upload QR code'}
+                    </Button>
+                    {design.uploadedQrData && <Button size="sm" variant="outline" disabled={qrUploading} onClick={removeQrImage}><Trash2 className="mr-2 h-4 w-4" />Remove uploaded QR</Button>}
+                  </div>
+                  {design.uploadedQrData && (
+                    <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-2">
+                      <img src={design.uploadedQrData} alt="Uploaded QR code preview" className="h-16 w-16 object-contain" />
+                      <p className="text-xs text-slate-600">
+                        {design.uploadedQrVerified
+                          ? 'Verified: this image contains an official membership verification URL.'
+                          : 'Unverified image. It can print, but no official verification URL was confirmed by this browser.'}
+                      </p>
+                    </div>
+                  )}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="text-xs font-semibold">QR placement side
+                      <select value={design.qrSide} onChange={event => updateDesign(current => ({ ...current, qrSide: event.target.value as Side }))} className="mt-1 h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm">
+                        <option value="front">Front side</option>
+                        <option value="back">Back side</option>
+                      </select>
+                    </label>
+                    <label className="text-xs font-semibold">QR size: {design.qrSize}%
+                      <input type="range" min="16" max="30" value={design.qrSize} onChange={event => updateDesign(current => {
+                        const qrSize = Number(event.target.value)
+                        const qrX = Math.min(100 - qrSize - 1, current.positions.front.qr?.x ?? 100 - qrSize - 3)
+                        const qrY = Math.min(100 - (qrSize * 85.6 / 54) - 1, current.positions.front.qr?.y ?? 59)
+                        const backX = Math.min(100 - qrSize - 1, current.positions.back.qr?.x ?? 100 - qrSize - 3)
+                        const backY = Math.min(100 - (qrSize * 85.6 / 54) - 1, current.positions.back.qr?.y ?? 59)
+                        return {
+                          ...current,
+                          qrSize,
+                          positions: {
+                            ...current.positions,
+                            front: { ...current.positions.front, qr: { x: qrX, y: qrY } },
+                            back: { ...current.positions.back, qr: { x: backX, y: backY } },
+                          },
+                        }
+                      })} className="mt-2 w-full accent-[#001f54]" />
+                    </label>
+                  </div>
                 </div>
               )}
               <p className="mt-2 text-xs text-slate-500">
