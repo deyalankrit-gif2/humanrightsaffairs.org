@@ -17,6 +17,7 @@ import styles from './identity-card.module.css'
 
 type Side = 'front' | 'back'
 type Alignment = 'left' | 'center' | 'right'
+type NameCasing = 'as-entered' | 'title' | 'uppercase'
 type FieldId =
   | 'photo' | 'memberId' | 'name' | 'parentName' | 'designation' | 'department'
   | 'dateOfBirth' | 'bloodGroup' | 'phone' | 'email' | 'address' | 'joiningDate'
@@ -24,10 +25,25 @@ type FieldId =
 type Member = Record<string, unknown> & { id: string; memberId?: string; name?: string; imageId?: string }
 type Position = { x: number; y: number }
 type SideStyle = { background: string; border: string; text: string; font: string; fontSize: number; spacing: number; borderWidth: number; alignment: Alignment }
+type MemberNameStyle = {
+  fontFamily: string
+  fontSize: number
+  color: string
+  bold: boolean
+  italic: boolean
+  alignment: Alignment
+  letterSpacing: number
+  lineHeight: number
+  casing: NameCasing
+  width: number
+}
+type MemberNameOverride = { style: MemberNameStyle; position: Position }
+type MemberNameOverrides = Record<string, Partial<Record<Side, MemberNameOverride>>>
 type Design = {
   fields: Record<Side, FieldId[]>
   positions: Record<Side, Partial<Record<FieldId | 'logo' | 'brandName' | 'qr' | 'declaration' | 'chairmanSignature' | 'seal', Position>>>
   styles: Record<Side, SideStyle>
+  memberNameStyles: Record<Side, MemberNameStyle>
   logoSize: number
   photoSize: number
   brandFontSize: number
@@ -72,17 +88,47 @@ This Identity Card is the official identification document of Human Rights Affai
 
 This card is non-transferable and must be produced whenever required by an authorized representative of the Trust. If found, please return it to the issuing authority.`
 
+const NAME_FONT_FAMILIES = ['Arial', 'Georgia', 'Verdana', 'Tahoma', 'Courier New']
+const NAME_COLOR_PRESETS = ['#10213b', '#001f54', '#c91010', '#b8860b', '#ffffff']
+const DEFAULT_MEMBER_NAME_STYLES: Record<Side, MemberNameStyle> = {
+  front: {
+    fontFamily: 'Arial',
+    fontSize: 12,
+    color: '#10213b',
+    bold: true,
+    italic: false,
+    alignment: 'left',
+    letterSpacing: 0,
+    lineHeight: 1.1,
+    casing: 'title',
+    width: 52,
+  },
+  back: {
+    fontFamily: 'Arial',
+    fontSize: 10,
+    color: '#10213b',
+    bold: true,
+    italic: false,
+    alignment: 'left',
+    letterSpacing: 0,
+    lineHeight: 1.1,
+    casing: 'title',
+    width: 60,
+  },
+}
+
 const DEFAULT_DESIGN: Design = {
   fields: {
     front: ['photo', 'memberId', 'name', 'designation', 'category'],
     back: ['address', 'phone', 'joiningDate', 'validity'],
   },
   positions: {
-    front: { logo: { x: 2, y: 3 }, brandName: { x: 19, y: 4 }, qr: { x: 77, y: 59 } },
+    front: { logo: { x: 2, y: 3 }, brandName: { x: 19, y: 4 }, qr: { x: 77, y: 59 }, name: { x: 32, y: 42 } },
     back: {
       logo: { x: 2, y: 3 },
       brandName: { x: 19, y: 4 },
       qr: { x: 77, y: 59 },
+      name: { x: 4, y: 17 },
       declaration: { x: 4, y: 23 },
       chairmanSignature: { x: 4, y: 79 },
       seal: { x: 40, y: 75 },
@@ -96,6 +142,7 @@ const DEFAULT_DESIGN: Design = {
     front: { background: '#ffffff', border: '#c91010', text: '#10213b', font: 'Arial', fontSize: 10, spacing: 1, borderWidth: 1, alignment: 'left' },
     back: { background: '#f8fafc', border: '#001f54', text: '#10213b', font: 'Arial', fontSize: 9, spacing: 1, borderWidth: 1, alignment: 'left' },
   },
+  memberNameStyles: DEFAULT_MEMBER_NAME_STYLES,
   logoSize: 13,
   photoSize: 19,
   brandFontSize: 13,
@@ -114,10 +161,118 @@ const DEFAULT_DESIGN: Design = {
 
 const TEMPLATE_STORAGE_KEY = 'hrat_identity_card_templates_v1'
 const DESIGN_STORAGE_KEY = 'hrat_identity_card_design_v1'
+const MEMBER_NAME_OVERRIDES_STORAGE_KEY = 'hrat_identity_card_member_name_overrides_v1'
 const ROOT_ADMIN_EMAIL = 'deydhritiman@gmail.com'
 
 function isPosition(value: unknown): value is Position {
   return Boolean(value && typeof value === 'object' && 'x' in value && 'y' in value)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+function normalizeMemberNameStyle(value: unknown, fallback: MemberNameStyle): MemberNameStyle {
+  const candidate = isRecord(value) ? value : {}
+  const alignment = candidate.alignment === 'center' || candidate.alignment === 'right' ? candidate.alignment : 'left'
+  const casing: NameCasing = candidate.casing === 'as-entered' || candidate.casing === 'title' || candidate.casing === 'uppercase'
+    ? candidate.casing
+    : fallback.casing
+  const numeric = (key: string, defaultValue: number, min: number, max: number) => {
+    const raw = candidate[key]
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(max, Math.max(min, raw)) : defaultValue
+  }
+  return {
+    fontFamily: typeof candidate.fontFamily === 'string' && NAME_FONT_FAMILIES.includes(candidate.fontFamily) ? candidate.fontFamily : fallback.fontFamily,
+    fontSize: numeric('fontSize', fallback.fontSize, 5, 24),
+    color: typeof candidate.color === 'string' && /^#[0-9a-f]{6}$/i.test(candidate.color) ? candidate.color : fallback.color,
+    bold: typeof candidate.bold === 'boolean' ? candidate.bold : fallback.bold,
+    italic: typeof candidate.italic === 'boolean' ? candidate.italic : fallback.italic,
+    alignment,
+    letterSpacing: numeric('letterSpacing', fallback.letterSpacing, -1, 4),
+    lineHeight: numeric('lineHeight', fallback.lineHeight, 0.8, 2),
+    casing,
+    width: numeric('width', fallback.width, 20, 92),
+  }
+}
+
+function estimatedNameHeightPercent(style: MemberNameStyle, name: string, labelFontSize: number): number {
+  const cardWidth = 85.6 * 96 / 2.54
+  const cardHeight = 54 * 96 / 2.54
+  const availableWidth = cardWidth * style.width / 100
+  const estimatedCharacterWidth = Math.max(style.fontSize * 0.55, style.fontSize * 0.75 + style.letterSpacing)
+  const lines = Math.max(1, Math.ceil([...name].length * estimatedCharacterWidth / availableWidth))
+  const estimatedHeight = labelFontSize * 0.8 + (lines * style.fontSize * style.lineHeight) + 2
+  return Math.min(96, (estimatedHeight / cardHeight) * 100 + 1)
+}
+
+function clampNamePosition(position: Position, style: MemberNameStyle, name: string, labelFontSize: number): Position {
+  const maxX = Math.max(0, 99 - style.width)
+  const maxY = Math.max(0, 100 - estimatedNameHeightPercent(style, name, labelFontSize))
+  return {
+    x: Math.min(maxX, Math.max(0, Number.isFinite(position.x) ? position.x : 0)),
+    y: Math.min(maxY, Math.max(0, Number.isFinite(position.y) ? position.y : 0)),
+  }
+}
+
+function fittedMemberNameFontSize(style: MemberNameStyle, name: string, top: number, labelFontSize: number): number {
+  const cardWidth = 85.6 * 96 / 2.54
+  const cardHeight = 54 * 96 / 2.54
+  const availableWidth = cardWidth * style.width / 100
+  const availableHeight = cardHeight * (100 - top) / 100 - (labelFontSize * 0.8) - 2
+  let fontSize = style.fontSize
+  while (fontSize > 5) {
+    const characterWidth = Math.max(fontSize * 0.55, fontSize * 0.75 + style.letterSpacing)
+    const lines = Math.max(1, Math.ceil([...name].length * characterWidth / availableWidth))
+    if (lines * fontSize * style.lineHeight <= availableHeight) break
+    fontSize = Math.max(5, fontSize - 0.5)
+  }
+  return fontSize
+}
+
+function memberNameTextStyle(style: MemberNameStyle, name: string, top: number, labelFontSize: number): React.CSSProperties {
+  return {
+    display: 'block',
+    color: style.color,
+    fontFamily: style.fontFamily,
+    fontSize: `${fittedMemberNameFontSize(style, name, top, labelFontSize)}px`,
+    fontWeight: style.bold ? 700 : 400,
+    fontStyle: style.italic ? 'italic' : 'normal',
+    textAlign: style.alignment,
+    letterSpacing: `${style.letterSpacing}px`,
+    lineHeight: style.lineHeight,
+    textTransform: 'none',
+    whiteSpace: 'normal',
+    overflowWrap: 'anywhere',
+  }
+}
+
+function formatMemberName(name: string, casing: NameCasing): string {
+  if (casing === 'uppercase') return name.toLocaleUpperCase()
+  if (casing === 'title') {
+    return name.toLocaleLowerCase().replace(/(^|[\s'’-])([a-z])/gi, (_, separator: string, letter: string) => separator + letter.toLocaleUpperCase())
+  }
+  return name
+}
+
+function normalizedMemberNameOverrides(value: unknown): MemberNameOverrides {
+  if (!isRecord(value)) return {}
+  const result: MemberNameOverrides = {}
+  for (const [memberId, rawSides] of Object.entries(value)) {
+    if (!isRecord(rawSides)) continue
+    const sides: Partial<Record<Side, MemberNameOverride>> = {}
+    for (const side of ['front', 'back'] as Side[]) {
+      const rawOverride = rawSides[side]
+      if (!isRecord(rawOverride) || !isPosition(rawOverride.position)) continue
+      const style = normalizeMemberNameStyle(rawOverride.style, DEFAULT_MEMBER_NAME_STYLES[side])
+      sides[side] = {
+        style,
+        position: clampNamePosition(rawOverride.position, style, '', 10),
+      }
+    }
+    if (sides.front || sides.back) result[memberId] = sides
+  }
+  return result
 }
 
 function textValue(value: unknown): string {
@@ -186,13 +341,27 @@ function normalizedDesign(value: unknown): Design {
       alignment: style?.alignment === 'center' || style?.alignment === 'right' ? style.alignment : 'left',
     }
   }
+  const memberNameStyles: Record<Side, MemberNameStyle> = {
+    front: normalizeMemberNameStyle(candidate.memberNameStyles?.front, DEFAULT_MEMBER_NAME_STYLES.front),
+    back: normalizeMemberNameStyle(candidate.memberNameStyles?.back, DEFAULT_MEMBER_NAME_STYLES.back),
+  }
+  const validPositions = (side: Side) => {
+    const positions = candidate.positions?.[side] || DEFAULT_DESIGN.positions[side]
+    return {
+      ...positions,
+      name: clampNamePosition(
+        isPosition(positions.name) ? positions.name : DEFAULT_DESIGN.positions[side].name || { x: 4, y: 17 },
+        memberNameStyles[side],
+        '',
+        validStyle(side).fontSize,
+      ),
+    }
+  }
   return {
     fields: { front: validFields('front'), back: validFields('back') },
-    positions: {
-      front: candidate.positions?.front || DEFAULT_DESIGN.positions.front,
-      back: candidate.positions?.back || DEFAULT_DESIGN.positions.back,
-    },
+    positions: { front: validPositions('front'), back: validPositions('back') },
     styles: { front: validStyle('front'), back: validStyle('back') },
+    memberNameStyles,
     logoSize: Number.isFinite(candidate.logoSize) ? Math.min(22, Math.max(7, candidate.logoSize!)) : DEFAULT_DESIGN.logoSize,
     photoSize: Number.isFinite(candidate.photoSize) ? Math.min(29, Math.max(10, candidate.photoSize!)) : DEFAULT_DESIGN.photoSize,
     brandFontSize: Number.isFinite(candidate.brandFontSize) ? Math.min(20, Math.max(7, candidate.brandFontSize!)) : DEFAULT_DESIGN.brandFontSize,
@@ -297,6 +466,10 @@ export default function CreateIdentityCardPage() {
   const [search, setSearch] = useState('')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [design, setDesign] = useState<Design>(DEFAULT_DESIGN)
+  const [memberNameOverrides, setMemberNameOverrides] = useState<MemberNameOverrides>({})
+  const [memberNameOverridesReady, setMemberNameOverridesReady] = useState(false)
+  const [nameFontSizeInput, setNameFontSizeInput] = useState('')
+  const [nameColorInput, setNameColorInput] = useState('')
   const [templates, setTemplates] = useState<Template[]>([])
   const [templateName, setTemplateName] = useState('')
   const [activeTemplate, setActiveTemplate] = useState('')
@@ -308,6 +481,7 @@ export default function CreateIdentityCardPage() {
   const [photoUploading, setPhotoUploading] = useState(false)
   const [cropSource, setCropSource] = useState('')
   const [cropFile, setCropFile] = useState<File | null>(null)
+  const [cropImageReady, setCropImageReady] = useState(false)
   const [cropX, setCropX] = useState(50)
   const [cropY, setCropY] = useState(50)
   const [cropZoom, setCropZoom] = useState(1)
@@ -377,11 +551,25 @@ export default function CreateIdentityCardPage() {
       if (savedDesign) setDesign(normalizedDesign(JSON.parse(savedDesign)))
       const savedTemplates = localStorage.getItem(TEMPLATE_STORAGE_KEY)
       if (savedTemplates) setTemplates(JSON.parse(savedTemplates) as Template[])
+      const savedNameOverrides = localStorage.getItem(MEMBER_NAME_OVERRIDES_STORAGE_KEY)
+      if (savedNameOverrides) setMemberNameOverrides(normalizedMemberNameOverrides(JSON.parse(savedNameOverrides)))
     } catch (error) {
       console.error('Unable to load saved identity card configuration.', error)
       toast({ variant: 'destructive', title: 'Saved designs could not be loaded' })
+    } finally {
+      setMemberNameOverridesReady(true)
     }
   }, [toast])
+
+  useEffect(() => {
+    if (!memberNameOverridesReady) return
+    try {
+      localStorage.setItem(MEMBER_NAME_OVERRIDES_STORAGE_KEY, JSON.stringify(memberNameOverrides))
+    } catch (error) {
+      console.error('Unable to save per-member name typography.', error)
+      toast({ variant: 'destructive', title: 'Member-specific name styling could not be saved' })
+    }
+  }, [memberNameOverrides, memberNameOverridesReady, toast])
 
   useEffect(() => {
     if (membersError) toast({ variant: 'destructive', title: 'Unable to load Members Registry', description: 'Check your member access or Firestore permissions.' })
@@ -401,6 +589,24 @@ export default function CreateIdentityCardPage() {
     .filter((member): member is Member => Boolean(member)), [members, selectedIds])
   const activeMember = selectedMembers[0]
   const currentStyle = design.styles[side]
+  const nameStyleFor = (targetSide: Side, memberId?: string) =>
+    (memberId ? memberNameOverrides[memberId]?.[targetSide]?.style : undefined) || design.memberNameStyles[targetSide]
+  const namePositionFor = (targetSide: Side, memberId?: string) => {
+    const style = nameStyleFor(targetSide, memberId)
+    const stored = memberId ? memberNameOverrides[memberId]?.[targetSide]?.position : undefined
+    const fallback = design.positions[targetSide].name || defaultPosition(targetSide, 'name', 0)
+    return clampNamePosition(stored || fallback, style, memberId ? members.find(member => member.id === memberId)?.name || '' : '', design.styles[targetSide].fontSize)
+  }
+  const currentNameStyle = nameStyleFor(side, activeMember?.id)
+  const currentNamePosition = namePositionFor(side, activeMember?.id)
+  const hasMemberNameOverride = Boolean(activeMember && memberNameOverrides[activeMember.id]?.[side])
+  const currentNameMaxX = Math.max(0, 99 - currentNameStyle.width)
+  const currentNameMaxY = Math.max(0, 100 - estimatedNameHeightPercent(currentNameStyle, activeMember?.name || '', currentStyle.fontSize))
+
+  useEffect(() => {
+    setNameFontSizeInput(String(currentNameStyle.fontSize))
+    setNameColorInput(currentNameStyle.color)
+  }, [side, activeMember?.id, currentNameStyle.fontSize, currentNameStyle.color, hasMemberNameOverride])
 
   useEffect(() => {
     let cancelled = false
@@ -551,6 +757,97 @@ export default function CreateIdentityCardPage() {
     setDraggedField(null)
   }
 
+  const updateMemberNameStyle = (patch: Partial<MemberNameStyle>) => {
+    if (hasMemberNameOverride && activeMember) {
+      setMemberNameOverrides(current => {
+        const override = current[activeMember.id]?.[side]
+        if (!override) return current
+        const style = normalizeMemberNameStyle({ ...override.style, ...patch }, DEFAULT_MEMBER_NAME_STYLES[side])
+        const position = clampNamePosition(override.position, style, activeMember.name || '', currentStyle.fontSize)
+        return {
+          ...current,
+          [activeMember.id]: {
+            ...current[activeMember.id],
+            [side]: { style, position },
+          },
+        }
+      })
+      return
+    }
+
+    updateDesign(current => {
+      const style = normalizeMemberNameStyle({ ...current.memberNameStyles[side], ...patch }, DEFAULT_MEMBER_NAME_STYLES[side])
+      const oldPosition = current.positions[side].name || defaultPosition(side, 'name', 0)
+      const position = clampNamePosition(oldPosition, style, activeMember?.name || '', current.styles[side].fontSize)
+      return {
+        ...current,
+        memberNameStyles: { ...current.memberNameStyles, [side]: style },
+        positions: { ...current.positions, [side]: { ...current.positions[side], name: position } },
+      }
+    })
+  }
+
+  const updateMemberNamePosition = (patch: Partial<Position>) => {
+    const position = clampNamePosition(
+      { ...currentNamePosition, ...patch },
+      currentNameStyle,
+      activeMember?.name || '',
+      currentStyle.fontSize,
+    )
+    if (hasMemberNameOverride && activeMember) {
+      setMemberNameOverrides(current => {
+        const override = current[activeMember.id]?.[side]
+        if (!override) return current
+        return {
+          ...current,
+          [activeMember.id]: {
+            ...current[activeMember.id],
+            [side]: { ...override, position },
+          },
+        }
+      })
+      return
+    }
+    updateDesign(current => ({
+      ...current,
+      positions: { ...current.positions, [side]: { ...current.positions[side], name: position } },
+    }))
+  }
+
+  const setMemberNameOverride = (enabled: boolean) => {
+    if (!activeMember) return
+    setMemberNameOverrides(current => {
+      const existing = current[activeMember.id] || {}
+      if (enabled) {
+        return {
+          ...current,
+          [activeMember.id]: {
+            ...existing,
+            [side]: { style: currentNameStyle, position: currentNamePosition },
+          },
+        }
+      }
+      const next = { ...existing }
+      delete next[side]
+      const overrides = { ...current }
+      if (next.front || next.back) overrides[activeMember.id] = next
+      else delete overrides[activeMember.id]
+      return overrides
+    })
+  }
+
+  const resetMemberNameCustomization = () => {
+    if (hasMemberNameOverride && activeMember) {
+      setMemberNameOverride(false)
+      return
+    }
+    updateDesign(current => ({
+      ...current,
+      memberNameStyles: { ...current.memberNameStyles, [side]: DEFAULT_MEMBER_NAME_STYLES[side] },
+      positions: { ...current.positions, [side]: { ...current.positions[side], name: DEFAULT_DESIGN.positions[side].name } },
+    }))
+  }
+
   const updatePosition = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!movingElement || !cardRef.current) return
     const rect = cardRef.current.getBoundingClientRect()
@@ -558,18 +855,24 @@ export default function CreateIdentityCardPage() {
       : movingElement === 'photo' ? 100 - design.photoSize - 1
         : movingElement === 'brandName' ? 22
           : movingElement === 'qr' ? 100 - design.qrSize - 1
+            : movingElement === 'name' ? 99 - currentNameStyle.width
             : movingElement === 'chairmanSignature' ? Math.min(60, 100 - design.chairmanSignatureSize - 1)
                     : movingElement === 'seal' ? Math.min(80, 100 - design.sealSize - 1)
                 : movingElement === 'declaration' ? 8 : 39
     const maxY = movingElement === 'qr' ? 100 - (design.qrSize * 85.6 / 54) - 1
       : movingElement === 'logo' ? 100 - (design.logoSize * 85.6 / 54) - 1
         : movingElement === 'photo' ? 100 - (design.photoSize * 85.6 / 54 * 3.8 / 3) - 1
+          : movingElement === 'name' ? 100 - estimatedNameHeightPercent(currentNameStyle, activeMember?.name || '', currentStyle.fontSize)
           : movingElement === 'seal' ? Math.min(75, 100 - (design.sealSize * 85.6 / 54) - 1)
             : movingElement === 'chairmanSignature' ? 82
               : movingElement === 'declaration' ? 52
           : 85
     const x = Math.min(maxX, Math.max(0, ((event.clientX - rect.left) / rect.width) * 100))
     const y = Math.min(maxY, Math.max(0, ((event.clientY - rect.top) / rect.height) * 100))
+    if (movingElement === 'name') {
+      updateMemberNamePosition({ x, y })
+      return
+    }
     updateDesign(current => ({
       ...current,
       positions: { ...current.positions, [side]: { ...current.positions[side], [movingElement]: { x, y } } },
@@ -665,6 +968,7 @@ export default function CreateIdentityCardPage() {
 
   const resetDesign = () => {
     setDesign(DEFAULT_DESIGN)
+    setMemberNameOverrides({})
     setActiveTemplate('')
     try {
       localStorage.removeItem(DESIGN_STORAGE_KEY)
@@ -693,6 +997,7 @@ export default function CreateIdentityCardPage() {
       return
     }
     setCropFile(file)
+    setCropImageReady(false)
     setCropSource(URL.createObjectURL(file))
     setCropX(50)
     setCropY(50)
@@ -707,6 +1012,7 @@ export default function CreateIdentityCardPage() {
   const closeCropEditor = () => {
     setCropSource('')
     setCropFile(null)
+    setCropImageReady(false)
   }
 
   const saveCroppedPhoto = async () => {
@@ -876,6 +1182,8 @@ export default function CreateIdentityCardPage() {
 
   const renderCard = (member: Member, printSide: Side, printIndex: number) => {
     const printStyles = design.styles[printSide]
+    const memberNameStyle = nameStyleFor(printSide, member.id)
+    const memberNamePosition = namePositionFor(printSide, member.id)
     const printFields = design.fields[printSide]
     const sidePositions = design.positions[printSide]
     const logoPosition = isPosition(sidePositions.logo) ? sidePositions.logo : { x: 2, y: 3 }
@@ -895,7 +1203,7 @@ export default function CreateIdentityCardPage() {
         <div className={styles.registration}>Registered by (Govt. of India), NITI Aayog · Reg. No. WB/2025/0762605</div>
         <img
           className={styles.logo}
-          src="/HRAT%20Logo.jpeg"
+          src="/HRAT%20Logo%20Transparent.png"
           alt="Human Rights Affairs Trust logo"
           draggable={false}
           style={{ left: `${logoPosition.x}%`, top: `${logoPosition.y}%`, width: `${design.logoSize}%` }}
@@ -951,7 +1259,9 @@ export default function CreateIdentityCardPage() {
           const image = fieldId === 'photo' ? photoForMember(member) : fieldId === 'signature' && /^(data:image\/|https?:\/\/)/i.test(signature) ? signature : ''
           if (fieldId !== 'photo' && fieldId !== 'signature' && !value) return null
           if ((fieldId === 'photo' || fieldId === 'signature') && !image && !value) return null
-          const position = isPosition(sidePositions[fieldId]) ? sidePositions[fieldId]! : defaultPosition(printSide, fieldId, index)
+          const position = fieldId === 'name'
+            ? memberNamePosition
+            : isPosition(sidePositions[fieldId]) ? sidePositions[fieldId]! : defaultPosition(printSide, fieldId, index)
           const label = FIELD_OPTIONS.find(option => option.id === fieldId)?.label || ''
           return (
             <div
@@ -960,18 +1270,20 @@ export default function CreateIdentityCardPage() {
               style={{
                 left: `${position.x}%`, top: `${position.y}%`,
                 color: printStyles.text, fontSize: `${printStyles.fontSize}px`,
-                lineHeight: printStyles.spacing, textAlign: printStyles.alignment,
-                maxWidth: printSide === 'back'
+                lineHeight: printStyles.spacing, textAlign: fieldId === 'name' ? memberNameStyle.alignment : printStyles.alignment,
+                maxWidth: fieldId === 'name'
+                  ? `${memberNameStyle.width}%`
+                  : printSide === 'back'
                   ? fieldId === 'address' ? '60%' : fieldId === 'phone' ? '30%' : fieldId === 'joiningDate' ? '28%' : fieldId === 'validity' ? '30%' : undefined
                   : undefined,
-                ...(fieldId === 'photo' ? { width: `${design.photoSize}%` } : {}),
+                ...(fieldId === 'photo' ? { width: `${design.photoSize}%` } : fieldId === 'name' ? { width: `${memberNameStyle.width}%` } : {}),
               }}
             >
               {fieldId === 'photo'
                 ? image && <img src={image} alt="" draggable={false} />
                 : fieldId === 'signature'
                   ? image ? <img src={image} alt="Authorized signature" draggable={false} /> : signature
-                  : <><strong>{label}</strong><span>{value}</span></>}
+                  : <><strong>{label}</strong><span style={fieldId === 'name' ? memberNameTextStyle(memberNameStyle, value, position.y, printStyles.fontSize) : undefined}>{fieldId === 'name' ? formatMemberName(value, memberNameStyle.casing) : value}</span></>}
             </div>
           )
         })}
@@ -1060,7 +1372,7 @@ export default function CreateIdentityCardPage() {
                 <div className={styles.registration}>Registered by (Govt. of India), NITI Aayog · Reg. No. WB/2025/0762605</div>
                 {(() => {
                   const position = positionFor('logo', -1)
-                  return <img className={`${styles.logo} ${styles.draggable}`} src="/HRAT%20Logo.jpeg" alt="Human Rights Affairs Trust logo" draggable={false} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement('logo') }} style={{ left: `${position.x}%`, top: `${position.y}%`, width: `${design.logoSize}%` }} />
+                  return <img className={`${styles.logo} ${styles.draggable}`} src="/HRAT%20Logo%20Transparent.png" alt="Human Rights Affairs Trust logo" draggable={false} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setMovingElement('logo') }} style={{ left: `${position.x}%`, top: `${position.y}%`, width: `${design.logoSize}%` }} />
                 })()}
                 {(() => {
                   const position = positionFor('brandName', -1)
@@ -1137,11 +1449,12 @@ export default function CreateIdentityCardPage() {
                 })()}
                 {activeMember ? design.fields[side].map((fieldId, index) => {
                   const value = memberValue(activeMember, fieldId)
+                  const memberNameStyle = nameStyleFor(side, activeMember.id)
                   const signature = textValue(activeMember.signatureUrl) || textValue(activeMember.signature)
                   const image = fieldId === 'photo' ? photoForMember(activeMember) : fieldId === 'signature' && /^(data:image\/|https?:\/\/)/i.test(signature) ? signature : ''
                   if (fieldId !== 'photo' && fieldId !== 'signature' && !value) return null
                   if ((fieldId === 'photo' || fieldId === 'signature') && !image && !value) return null
-                  const position = positionFor(fieldId, index)
+                  const position = fieldId === 'name' ? currentNamePosition : positionFor(fieldId, index)
                   const label = FIELD_OPTIONS.find(option => option.id === fieldId)?.label || ''
                   return (
                     <div
@@ -1154,11 +1467,13 @@ export default function CreateIdentityCardPage() {
                         color: currentStyle.text,
                         fontSize: `${currentStyle.fontSize}px`,
                         lineHeight: currentStyle.spacing,
-                        textAlign: currentStyle.alignment,
-                        maxWidth: side === 'back'
+                        textAlign: fieldId === 'name' ? memberNameStyle.alignment : currentStyle.alignment,
+                        maxWidth: fieldId === 'name'
+                          ? `${memberNameStyle.width}%`
+                          : side === 'back'
                           ? fieldId === 'address' ? '60%' : fieldId === 'phone' ? '30%' : fieldId === 'joiningDate' ? '28%' : fieldId === 'validity' ? '30%' : undefined
                           : undefined,
-                        ...(fieldId === 'photo' ? { width: `${design.photoSize}%` } : {}),
+                        ...(fieldId === 'photo' ? { width: `${design.photoSize}%` } : fieldId === 'name' ? { width: `${memberNameStyle.width}%` } : {}),
                       }}
                       title="Drag to reposition"
                     >
@@ -1166,7 +1481,7 @@ export default function CreateIdentityCardPage() {
                         ? image ? <img src={image} alt="Member portrait" draggable={false} /> : <UserRound className="h-8 w-8" />
                         : fieldId === 'signature'
                           ? image ? <img src={image} alt="Member signature" draggable={false} /> : signature
-                          : <><strong>{label}</strong><span>{value}</span></>}
+                          : <><strong>{label}</strong><span style={fieldId === 'name' ? memberNameTextStyle(memberNameStyle, value, position.y, currentStyle.fontSize) : undefined}>{fieldId === 'name' ? formatMemberName(value, memberNameStyle.casing) : value}</span></>}
                     </div>
                   )
                 }) : <div className={styles.emptyCard}><UserRound className="h-8 w-8" /><span>Select a registered member to preview</span></div>}
@@ -1229,7 +1544,16 @@ export default function CreateIdentityCardPage() {
                     <h3 id="crop-photo-title" className="text-lg font-bold text-[#001f54]">Crop member photograph</h3>
                     <p className="mb-3 text-xs text-slate-500">Drag the crop controls below. The saved portrait is 600 × 760 pixels.</p>
                     <div className={styles.cropFrame}>
-                      <img src={cropSource} alt="Photograph crop preview" style={{ objectPosition: `${cropX}% ${cropY}%`, transform: `scale(${cropZoom})` }} />
+                      <img
+                        src={cropSource}
+                        alt="Photograph crop preview"
+                        onLoad={event => setCropImageReady(event.currentTarget.naturalWidth > 0 && event.currentTarget.naturalHeight > 0)}
+                        onError={() => {
+                          setCropImageReady(false)
+                          toast({ variant: 'destructive', title: 'Photograph could not be processed', description: 'Choose a valid JPG, PNG, or WEBP image.' })
+                        }}
+                        style={{ objectPosition: `${cropX}% ${cropY}%`, transform: `scale(${cropZoom})` }}
+                      />
                     </div>
                     <div className="mt-4 grid gap-3 sm:grid-cols-3">
                       <label className="text-xs font-semibold">Horizontal crop
@@ -1244,9 +1568,13 @@ export default function CreateIdentityCardPage() {
                     </div>
                     <div className="mt-4 flex justify-end gap-2">
                       <Button variant="outline" disabled={photoUploading} onClick={closeCropEditor}>Cancel</Button>
-                      <Button disabled={photoUploading} onClick={saveCroppedPhoto} className="bg-[#001f54}">
+                      <Button
+                        disabled={!cropFile || !cropImageReady || !activeMember || !textValue(activeMember.memberId) || !db || !user?.email || photoUploading}
+                        onClick={saveCroppedPhoto}
+                        className="bg-[#001f54] font-semibold hover:bg-[#0b2f6d]"
+                      >
                         {photoUploading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                        Crop & Save Photograph
+                        Upload Photograph
                       </Button>
                     </div>
                   </div>
@@ -1315,6 +1643,173 @@ export default function CreateIdentityCardPage() {
               <div className="space-y-2"><Label>Photograph size: {design.photoSize}%</Label><input type="range" min="10" max="29" value={design.photoSize} onChange={event => updateDesign(current => ({ ...current, photoSize: Number(event.target.value) }))} className="w-full accent-[#001f54]" /></div>
               <div className="space-y-2"><Label>Organization name size: {design.brandFontSize}px</Label><input type="range" min="7" max="20" value={design.brandFontSize} onChange={event => updateDesign(current => ({ ...current, brandFontSize: Number(event.target.value) }))} className="w-full accent-[#001f54]" /></div>
             </div>
+
+            <section className="mt-5 rounded-xl border border-blue-100 bg-blue-50/40 p-4">
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-bold">Member Name Customization · {side === 'front' ? 'Front' : 'Back'}</h2>
+                  <p className="text-xs text-slate-500">These typography controls affect only the Member Name field.</p>
+                  {activeMember && !design.fields[side].includes('name') && (
+                    <p className="mt-1 text-xs font-medium text-amber-700">Add Full Name to this side’s field selection to preview it on the card.</p>
+                  )}
+                </div>
+                <Button size="sm" variant="outline" onClick={resetMemberNameCustomization}>
+                  <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                  {hasMemberNameOverride ? 'Reset member override' : 'Reset to default'}
+                </Button>
+              </div>
+
+              <div className="mb-4 flex items-center gap-2">
+                <Checkbox
+                  id={`identity-card-name-override-${side}`}
+                  checked={hasMemberNameOverride}
+                  disabled={!activeMember}
+                  onCheckedChange={checked => setMemberNameOverride(checked === true)}
+                />
+                <Label htmlFor={`identity-card-name-override-${side}`} className="font-semibold">
+                  Customize {activeMember ? `${activeMember.name || activeMember.memberId || 'selected member'} only` : 'selected member only'}
+                </Label>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="space-y-2">
+                  <Label htmlFor={`identity-card-name-size-${side}`}>Font size: {currentNameStyle.fontSize}px</Label>
+                  <input
+                    id={`identity-card-name-size-${side}`}
+                    type="range"
+                    min="5"
+                    max="24"
+                    step="0.5"
+                    value={currentNameStyle.fontSize}
+                    onChange={event => updateMemberNameStyle({ fontSize: Number(event.target.value) })}
+                    className="w-full accent-[#001f54]"
+                  />
+                  <Input
+                    type="number"
+                    min="5"
+                    max="24"
+                    step="0.5"
+                    aria-label="Member Name font size in pixels"
+                    value={nameFontSizeInput}
+                    onChange={event => {
+                      const input = event.target.value
+                      setNameFontSizeInput(input)
+                      const value = Number(input)
+                      if (input && Number.isFinite(value) && value >= 5 && value <= 24) updateMemberNameStyle({ fontSize: value })
+                    }}
+                    onBlur={() => {
+                      const value = Number(nameFontSizeInput)
+                      if (!nameFontSizeInput || !Number.isFinite(value) || value < 5 || value > 24) {
+                        setNameFontSizeInput(String(currentNameStyle.fontSize))
+                      } else {
+                        updateMemberNameStyle({ fontSize: value })
+                      }
+                    }}
+                    className="h-9"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor={`identity-card-name-color-${side}`}>Font color</Label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id={`identity-card-name-color-${side}`}
+                      type="color"
+                      value={currentNameStyle.color}
+                      onChange={event => {
+                        setNameColorInput(event.target.value)
+                        updateMemberNameStyle({ color: event.target.value })
+                      }}
+                      className="h-10 w-14 p-1"
+                    />
+                    <Input
+                      value={nameColorInput}
+                      maxLength={7}
+                      aria-label="Member Name HEX font color"
+                      onChange={event => {
+                        const color = event.target.value
+                        setNameColorInput(color)
+                        if (/^#[0-9a-f]{6}$/i.test(color)) updateMemberNameStyle({ color })
+                      }}
+                      onBlur={() => {
+                        if (!/^#[0-9a-f]{6}$/i.test(nameColorInput)) setNameColorInput(currentNameStyle.color)
+                      }}
+                      className="h-9 font-mono uppercase"
+                    />
+                  </div>
+                  <div className="flex gap-2" aria-label="Predefined Member Name colors">
+                    {NAME_COLOR_PRESETS.map(color => (
+                      <button
+                        key={color}
+                        type="button"
+                        aria-label={`Set Member Name color to ${color}`}
+                        title={color}
+                        onClick={() => updateMemberNameStyle({ color })}
+                        className="h-6 w-6 rounded-full border border-slate-300 shadow-sm"
+                        style={{ backgroundColor: color }}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <label className="space-y-2 text-sm font-medium">
+                  Font family
+                  <select value={currentNameStyle.fontFamily} onChange={event => updateMemberNameStyle({ fontFamily: event.target.value })} className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm">
+                    {NAME_FONT_FAMILIES.map(font => <option key={font} value={font}>{font}</option>)}
+                  </select>
+                </label>
+
+                <label className="space-y-2 text-sm font-medium">
+                  Text alignment
+                  <select value={currentNameStyle.alignment} onChange={event => updateMemberNameStyle({ alignment: event.target.value as Alignment })} className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm">
+                    <option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
+                  </select>
+                </label>
+
+                <label className="space-y-2 text-sm font-medium">
+                  Letter case
+                  <select value={currentNameStyle.casing} onChange={event => updateMemberNameStyle({ casing: event.target.value as NameCasing })} className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm">
+                    <option value="as-entered">As entered</option><option value="title">Title Case</option><option value="uppercase">UPPERCASE</option>
+                  </select>
+                </label>
+
+                <label className="space-y-2 text-sm font-medium">
+                  Font weight
+                  <select value={currentNameStyle.bold ? 'bold' : 'regular'} onChange={event => updateMemberNameStyle({ bold: event.target.value === 'bold' })} className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm">
+                    <option value="regular">Regular</option><option value="bold">Bold</option>
+                  </select>
+                </label>
+
+                <div className="flex items-center gap-5">
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <Checkbox checked={currentNameStyle.italic} onCheckedChange={checked => updateMemberNameStyle({ italic: checked === true })} />
+                    Italic
+                  </label>
+                </div>
+
+                <label className="space-y-1 text-xs font-semibold">
+                  Letter spacing: {currentNameStyle.letterSpacing.toFixed(1)}px
+                  <input type="range" min="-1" max="4" step="0.1" value={currentNameStyle.letterSpacing} onChange={event => updateMemberNameStyle({ letterSpacing: Number(event.target.value) })} className="w-full accent-[#001f54]" />
+                </label>
+                <label className="space-y-1 text-xs font-semibold">
+                  Line height: {currentNameStyle.lineHeight.toFixed(1)}×
+                  <input type="range" min="0.8" max="2" step="0.1" value={currentNameStyle.lineHeight} onChange={event => updateMemberNameStyle({ lineHeight: Number(event.target.value) })} className="w-full accent-[#001f54]" />
+                </label>
+                <label className="space-y-1 text-xs font-semibold">
+                  Text width: {currentNameStyle.width}%
+                  <input type="range" min="20" max="92" value={currentNameStyle.width} onChange={event => updateMemberNameStyle({ width: Number(event.target.value) })} className="w-full accent-[#001f54]" />
+                </label>
+                <label className="space-y-1 text-xs font-semibold">
+                  Horizontal position: {Math.round(currentNamePosition.x)}%
+                  <input type="range" min="0" max={currentNameMaxX} value={Math.min(currentNameMaxX, currentNamePosition.x)} onChange={event => updateMemberNamePosition({ x: Number(event.target.value) })} className="w-full accent-[#001f54]" />
+                </label>
+                <label className="space-y-1 text-xs font-semibold">
+                  Vertical position: {Math.round(currentNamePosition.y)}%
+                  <input type="range" min="0" max={currentNameMaxY} value={Math.min(currentNameMaxY, currentNamePosition.y)} onChange={event => updateMemberNamePosition({ y: Number(event.target.value) })} className="w-full accent-[#001f54]" />
+                </label>
+              </div>
+            </section>
+
           </section>
 
           <aside className="space-y-5">
