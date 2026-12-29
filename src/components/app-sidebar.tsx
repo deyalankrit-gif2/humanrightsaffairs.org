@@ -74,7 +74,8 @@ import {
   ListTodo,
   Globe,
   Speaker,
-  Trash2
+  Trash2,
+  IdCard
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -115,6 +116,7 @@ const adminLinksConfig = [
   { name: 'News Governance', href: '/internal/current-news', icon: Newspaper, permission: 'occasions' },
   { name: 'Kit Management', href: '/internal/kit-management', icon: Archive, permission: 'kitManagement' },
   { name: 'Members Registry', href: '/internal/members', icon: Users, permission: 'members' },
+  { name: 'Create Identity Card', href: '/internal/members/create-identity-card', icon: IdCard, permission: 'members' },
   { name: 'Demi Members', href: '/internal/demi-members', icon: Sparkles, rootOnly: true },
   { name: 'Renewals', href: '/internal/renewals', icon: RefreshCw, permission: 'renewals' },
   { name: 'Terminated List', href: '/internal/terminated-members', icon: UserX, permission: 'terminated' },

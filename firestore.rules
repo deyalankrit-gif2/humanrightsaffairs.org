@@ -35,6 +35,11 @@ service cloud.firestore {
       );
     }
 
+    function isMemberDocument(memberDocId, memberId) {
+      return exists(/databases/$(database)/documents/memberProfiles/$(memberDocId)) &&
+        get(/databases/$(database)/documents/memberProfiles/$(memberDocId)).data.get('memberId', '') == memberId;
+    }
+
     // 2. GLOBAL PUBLIC READ ACCESS
     match /occasions/{id} { allow read: if true; }
     match /current_news/{id} { allow read: if true; }
@@ -60,6 +65,106 @@ service cloud.firestore {
       allow read: if isRoot() ||
         (isAuthenticated() && getEmail() == resource.data.get('email', '').lower());
       allow create, update, delete: if hasPermission('members');
+    }
+    match /memberCardPhotos/{memberDocId} {
+      allow read: if hasPermission('members');
+      allow create, update: if hasPermission('members') &&
+        request.resource.data.keys().hasOnly([
+          'memberId',
+          'photoData',
+          'contentType',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        request.resource.data.keys().hasAll([
+          'memberId',
+          'photoData',
+          'contentType',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        request.resource.data.memberId is string &&
+        request.resource.data.memberId.size() > 0 &&
+        request.resource.data.memberId.size() <= 32 &&
+        isMemberDocument(memberDocId, request.resource.data.memberId) &&
+        request.resource.data.photoData is string &&
+        request.resource.data.photoData.size() <= 800000 &&
+        (
+          (request.resource.data.contentType == 'image/webp' &&
+            request.resource.data.photoData.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$')) ||
+          (request.resource.data.contentType == 'image/png' &&
+            request.resource.data.photoData.matches('^data:image/png;base64,[A-Za-z0-9+/=]+$'))
+        ) &&
+        request.resource.data.updatedAt is timestamp &&
+        request.resource.data.updatedBy == getEmail();
+      allow delete: if hasPermission('members');
+    }
+    match /identityCardBrandAssets/{assetId} {
+      allow read: if hasPermission('members');
+      allow create, update: if hasPermission('members') &&
+        assetId in ['chairman-signature', 'official-seal'] &&
+        request.resource.data.keys().hasOnly(['imageData', 'contentType', 'updatedAt', 'updatedBy']) &&
+        request.resource.data.keys().hasAll(['imageData', 'contentType', 'updatedAt', 'updatedBy']) &&
+        request.resource.data.imageData is string &&
+        request.resource.data.imageData.size() <= 800000 &&
+        (
+          (request.resource.data.contentType == 'image/webp' &&
+            request.resource.data.imageData.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$')) ||
+          (request.resource.data.contentType == 'image/png' &&
+            request.resource.data.imageData.matches('^data:image/png;base64,[A-Za-z0-9+/=]+$'))
+        ) &&
+        request.resource.data.updatedAt is timestamp &&
+        request.resource.data.updatedBy == getEmail();
+      allow delete: if hasPermission('members') &&
+        assetId in ['chairman-signature', 'official-seal'];
+    }
+    match /memberCardVerificationTokens/{memberDocId} {
+      allow read: if hasPermission('members');
+      allow create, update: if hasPermission('members') &&
+        request.resource.data.keys().hasOnly(['token', 'memberId', 'updatedAt']) &&
+        request.resource.data.keys().hasAll(['token', 'memberId', 'updatedAt']) &&
+        request.resource.data.token is string &&
+        request.resource.data.token.matches('^[a-f0-9]{64}$') &&
+        request.resource.data.memberId is string &&
+        request.resource.data.memberId.size() > 0 &&
+        request.resource.data.memberId.size() <= 32 &&
+        isMemberDocument(memberDocId, request.resource.data.memberId) &&
+        request.resource.data.updatedAt is timestamp;
+      allow delete: if hasPermission('members');
+    }
+    match /membershipCardVerifications/{token} {
+      allow get: if token.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create, update: if hasPermission('members') &&
+        token.matches('^[a-f0-9]{64}$') &&
+        request.resource.data.keys().hasOnly([
+          'memberId',
+          'name',
+          'designation',
+          'status',
+          'expiryDate',
+          'updatedAt'
+        ]) &&
+        request.resource.data.keys().hasAll([
+          'memberId',
+          'name',
+          'designation',
+          'status',
+          'expiryDate',
+          'updatedAt'
+        ]) &&
+        request.resource.data.memberId is string &&
+        request.resource.data.memberId.size() > 0 &&
+        request.resource.data.memberId.size() <= 32 &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() <= 200 &&
+        request.resource.data.designation is string &&
+        request.resource.data.designation.size() <= 200 &&
+        request.resource.data.status in ['Active', 'Expired', 'Inactive', 'Unknown'] &&
+        request.resource.data.expiryDate is string &&
+        request.resource.data.expiryDate.size() <= 100 &&
+        request.resource.data.updatedAt is timestamp;
+      allow delete: if hasPermission('members');
     }
     match /terminatedMembers/{id} { allow read: if true; }
     match /donor_tiers/{id} { allow read: if true; }
